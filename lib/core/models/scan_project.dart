@@ -1,6 +1,6 @@
 import 'dart:ui';
 
-/// Normalized rectangle (0.0 to 1.0) representing a crop region on an image.
+/// Normalized rectangle (0.0 to 1.0) representing a region on an image.
 class NormalizedRect {
   const NormalizedRect({
     required this.left,
@@ -30,6 +30,35 @@ class NormalizedRect {
         top: (json['top'] as num).toDouble(),
         width: (json['width'] as num).toDouble(),
         height: (json['height'] as num).toDouble(),
+      );
+}
+
+/// A recognized OCR line with its normalized bounding box and text offsets.
+class OcrLine {
+  const OcrLine({
+    required this.text,
+    required this.startOffset,
+    required this.endOffset,
+    required this.box,
+  });
+
+  final String text;
+  final int startOffset;
+  final int endOffset;
+  final NormalizedRect box;
+
+  Map<String, dynamic> toJson() => {
+        'text': text,
+        'startOffset': startOffset,
+        'endOffset': endOffset,
+        'box': box.toJson(),
+      };
+
+  factory OcrLine.fromJson(Map<String, dynamic> json) => OcrLine(
+        text: json['text'] as String,
+        startOffset: json['startOffset'] as int,
+        endOffset: json['endOffset'] as int,
+        box: NormalizedRect.fromJson(json['box'] as Map<String, dynamic>),
       );
 }
 
@@ -72,6 +101,7 @@ class ScanPage {
     this.blackouts = const [],
     this.processedImagePath,
     this.recognizedText = '',
+    this.ocrLines = const [],
   });
 
   final String id;
@@ -81,6 +111,7 @@ class ScanPage {
   final List<BlackoutStroke> blackouts;
   final String? processedImagePath;
   final String recognizedText;
+  final List<OcrLine> ocrLines;
 
   ScanPage copyWith({
     int? pageIndex,
@@ -88,6 +119,7 @@ class ScanPage {
     List<BlackoutStroke>? blackouts,
     String? processedImagePath,
     String? recognizedText,
+    List<OcrLine>? ocrLines,
   }) {
     return ScanPage(
       id: id,
@@ -97,6 +129,7 @@ class ScanPage {
       blackouts: blackouts ?? this.blackouts,
       processedImagePath: processedImagePath ?? this.processedImagePath,
       recognizedText: recognizedText ?? this.recognizedText,
+      ocrLines: ocrLines ?? this.ocrLines,
     );
   }
 
@@ -108,6 +141,7 @@ class ScanPage {
         'blackouts': blackouts.map((b) => b.toJson()).toList(),
         'processedImagePath': processedImagePath,
         'recognizedText': recognizedText,
+        'ocrLines': ocrLines.map((l) => l.toJson()).toList(),
       };
 
   factory ScanPage.fromJson(Map<String, dynamic> json) => ScanPage(
@@ -122,6 +156,10 @@ class ScanPage {
             .toList(),
         processedImagePath: json['processedImagePath'] as String?,
         recognizedText: (json['recognizedText'] as String?) ?? '',
+        ocrLines: (json['ocrLines'] as List<dynamic>?)
+                ?.map((l) => OcrLine.fromJson(l as Map<String, dynamic>))
+                .toList() ??
+            const [],
       );
 }
 

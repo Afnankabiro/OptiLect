@@ -79,14 +79,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         final page = _pages[i];
         final procPath = '${dir.path}/page_${i}_proc.png';
         await ImageProcessor.processPage(page: page, outputPath: procPath);
-        final text = await ocr.extractText(
+        final ocrResult = await ocr.extractWithLines(
           procPath,
           language: project.ocrLanguage,
         );
         processedPages.add(
           page.copyWith(
             processedImagePath: procPath,
-            recognizedText: text,
+            recognizedText: ocrResult.text,
+            ocrLines: ocrResult.lines,
           ),
         );
       }

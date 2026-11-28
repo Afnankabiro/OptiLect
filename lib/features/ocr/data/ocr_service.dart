@@ -1,15 +1,25 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:tesseract_ocr/ocr_engine_config.dart';
+import 'package:tesseract_ocr/src/io_helper.dart' as io_helper;
 import 'package:tesseract_ocr/tesseract_ocr.dart';
 
+import '../../../core/models/scan_project.dart';
 import '../../../core/services/preferences_service.dart';
 
 final ocrServiceProvider = Provider<OcrService>((ref) {
   return OcrService(ref.read(preferencesServiceProvider));
 });
+
+class OcrResult {
+  const OcrResult({required this.text, required this.lines});
+
+  final String text;
+  final List<OcrLine> lines;
+}
 
 /// Cleans raw Tesseract OCR output for smoother reading and TTS playback.
 class OcrTextPostProcessor {
@@ -22,10 +32,8 @@ class OcrTextPostProcessor {
   static String clean(String raw) {
     if (raw.trim().isEmpty) return '';
 
-    // Normalize line endings.
     var text = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
 
-    // Drop isolated OCR noise lines (stray punctuation/bars).
     final filteredLines = text
         .split('\n')
         .map((l) => l.trim())
@@ -33,10 +41,8 @@ class OcrTextPostProcessor {
         .toList();
     text = filteredLines.join('\n');
 
-    // Join hyphenated word breaks at line ends.
     text = text.replaceAll(_hyphenBreak, '');
 
-    // Preserve paragraph breaks, but unwrap single line-breaks inside paragraphs.
     final paragraphs = text.split(_multiNewline).map((para) {
       return para
           .replaceAll(_singleNewline, ' ')
@@ -48,10 +54,107 @@ class OcrTextPostProcessor {
   }
 }
 
+/// Parses Tesseract hOCR XML into normalized [OcrLine] boxes and clean text.
+class HocrParser {
+  static final _pageBboxRe = RegExp(
+    r"class=['\x22]ocr_page['\x22][^>]*bbox\s+\d+\s+\d+\s+(\d+)\s+(\d+)",
+  );
+  static final _lineStartRe = RegExp(
+    r"<span\s+class=['\x22]ocr_line['\x22][^>]*title=['\x22][^'\x22]*bbox\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)[^'\x22]*['\x22][^>]*>",
+  );
+  static final _wordSpanRe = RegExp(
+    r"<span\s+class=['\x22]ocrx_word['\x22][^>]*>([\s\S]*?)</span>",
+  );
+  static final _tagRe = RegExp(r'<[^>]+>');
+  static final _spaceRe = RegExp(r'\s+');
+
+  static String _decodeEntities(String input) {
+    return input
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .replaceAll('&apos;', "'");
+  }
+
+  static OcrResult parse(String hocr) {
+    final pageMatch = _pageBboxRe.firstMatch(hocr);
+    if (pageMatch == null) {
+      return OcrResult(text: OcrTextPostProcessor.clean(hocr), lines: const []);
+    }
+
+    final pageW = double.tryParse(pageMatch.group(1)!) ?? 0;
+    final pageH = double.tryParse(pageMatch.group(2)!) ?? 0;
+    if (pageW <= 0 || pageH <= 0) {
+      return const OcrResult(text: '', lines: []);
+    }
+
+    final lines = <OcrLine>[];
+    final buffer = StringBuffer();
+    final lineMatches = _lineStartRe.allMatches(hocr).toList();
+
+    for (var i = 0; i < lineMatches.length; i++) {
+      final match = lineMatches[i];
+      final x1 = double.parse(match.group(1)!);
+      final y1 = double.parse(match.group(2)!);
+      final x2 = double.parse(match.group(3)!);
+      final y2 = double.parse(match.group(4)!);
+      final nextStart =
+          i + 1 < lineMatches.length ? lineMatches[i + 1].start : hocr.length;
+      final inner = hocr.substring(match.end, nextStart);
+
+      final words = _wordSpanRe
+          .allMatches(inner)
+          .map((m) => _decodeEntities(m.group(1)!.replaceAll(_tagRe, '')).trim())
+          .where((w) => w.isNotEmpty)
+          .toList();
+
+      final lineText = words.isNotEmpty
+          ? words.join(' ')
+          : _decodeEntities(inner.replaceAll(_tagRe, ''))
+              .replaceAll(_spaceRe, ' ')
+              .trim();
+
+      final cleaned = OcrTextPostProcessor.clean(lineText);
+      if (cleaned.isEmpty) continue;
+
+      if (buffer.isNotEmpty) {
+        buffer.write('\n');
+      }
+      final start = buffer.length;
+      buffer.write(cleaned);
+      final end = buffer.length;
+
+      final left = (x1 / pageW).clamp(0.0, 1.0);
+      final top = (y1 / pageH).clamp(0.0, 1.0);
+      final right = (x2 / pageW).clamp(left, 1.0);
+      final bottom = (y2 / pageH).clamp(top, 1.0);
+
+      lines.add(
+        OcrLine(
+          text: cleaned,
+          startOffset: start,
+          endOffset: end,
+          box: NormalizedRect(
+            left: left,
+            top: top,
+            width: right - left,
+            height: bottom - top,
+          ),
+        ),
+      );
+    }
+
+    return OcrResult(text: buffer.toString(), lines: lines);
+  }
+}
+
 /// Runs offline Tesseract OCR on processed page images.
 class OcrService {
   OcrService(this._prefs);
 
+  static const MethodChannel _channel = MethodChannel('tesseract_ocr');
   final PreferencesService _prefs;
 
   Future<String?> _resolveBestTessDataParent(String language) async {
@@ -67,11 +170,29 @@ class OcrService {
     return parentPath;
   }
 
-  Future<String> extractText(
+  Future<OcrResult> extractWithLines(
     String imagePath, {
     required String language,
   }) async {
     final bestParent = await _resolveBestTessDataParent(language);
+    final tessDataPath = bestParent ??
+        await io_helper.loadTessDataToAppDocuments(
+          TesseractOcr.TESS_DATA_CONFIG,
+          TesseractOcr.TESS_DATA_PATH,
+        );
+
+    final hocr = await _channel.invokeMethod<String>('extractHocr', {
+      'imagePath': imagePath,
+      'tessData': tessDataPath,
+      'language': language,
+      'engine': 'tesseract',
+    });
+
+    if (hocr != null && hocr.contains('ocr_page')) {
+      final parsed = HocrParser.parse(hocr);
+      if (parsed.text.isNotEmpty) return parsed;
+    }
+
     final raw = await TesseractOcr.extractText(
       imagePath,
       config: OCRConfig(
@@ -80,6 +201,6 @@ class OcrService {
         tessDataPath: bestParent,
       ),
     );
-    return OcrTextPostProcessor.clean(raw);
+    return OcrResult(text: OcrTextPostProcessor.clean(raw), lines: const []);
   }
 }

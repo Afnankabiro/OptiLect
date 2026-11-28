@@ -34,13 +34,22 @@ TextRange? findActiveLineRange(String text, int offset) {
   while (end < text.length && !isBoundary(text.codeUnitAt(end))) {
     end++;
   }
-  if (end < text.length && !isBoundary(0x0A) ||
-      (end < text.length && text.codeUnitAt(end) != 0x0A)) {
+  if (end < text.length && text.codeUnitAt(end) != 0x0A) {
     end++;
   }
 
   if (start >= end) return null;
   return TextRange(start: start, end: end.clamp(start, text.length));
+}
+
+/// Finds the [OcrLine] matching the current TTS character [offset].
+OcrLine? findActiveOcrLine(List<OcrLine> lines, int offset) {
+  for (final line in lines) {
+    if (offset >= line.startOffset && offset <= line.endOffset) {
+      return line;
+    }
+  }
+  return null;
 }
 
 class ReaderScreen extends ConsumerStatefulWidget {
@@ -60,6 +69,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   bool _isPlaying = false;
   double _speed = 1.0;
   TextRange? _activeRange;
+  OcrLine? _activeOcrLine;
+  Size? _currentImageSize;
 
   @override
   void initState() {
@@ -70,10 +81,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     tts.onProgress = (start, end) {
       final project = _project;
       if (!mounted || project == null || project.pages.isEmpty) return;
-      final text = project.pages[_currentIndex].recognizedText;
-      final range = findActiveLineRange(text, start);
-      if (range != _activeRange) {
-        setState(() => _activeRange = range);
+      final page = project.pages[_currentIndex];
+      final range = findActiveLineRange(page.recognizedText, start);
+      final ocrLine = findActiveOcrLine(page.ocrLines, start);
+      if (range != _activeRange || ocrLine != _activeOcrLine) {
+        setState(() {
+          _activeRange = range;
+          _activeOcrLine = ocrLine;
+        });
       }
     };
     tts.onComplete = () {
@@ -81,6 +96,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         setState(() {
           _isPlaying = false;
           _activeRange = null;
+          _activeOcrLine = null;
         });
       }
     };
@@ -103,6 +119,24 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       _project = project;
       _loading = false;
     });
+    _resolveCurrentImageSize();
+  }
+
+  Future<void> _resolveCurrentImageSize() async {
+    final project = _project;
+    if (project == null || project.pages.isEmpty) return;
+    final page = project.pages[_currentIndex];
+    final path = page.processedImagePath ?? page.originalImagePath;
+    final file = File(path);
+    if (!await file.exists()) return;
+    final bytes = await file.readAsBytes();
+    final codec = await decodeImageFromList(bytes);
+    if (mounted) {
+      setState(() {
+        _currentImageSize =
+            Size(codec.width.toDouble(), codec.height.toDouble());
+      });
+    }
   }
 
   Future<void> _adjustSpeed(double deltaY) async {
@@ -139,6 +173,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       setState(() {
         _isPlaying = false;
         _activeRange = null;
+        _activeOcrLine = null;
       });
     }
   }
@@ -149,7 +184,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     setState(() {
       _currentIndex = index;
       _activeRange = null;
+      _activeOcrLine = null;
+      _currentImageSize = null;
     });
+    _resolveCurrentImageSize();
   }
 
   Widget _buildHighlightedText(BuildContext context, String text) {
@@ -172,12 +210,40 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
           TextSpan(
             text: text.substring(range.start, range.end),
             style: TextStyle(
-              backgroundColor: Colors.amber.withValues(alpha: 0.45),
+              backgroundColor: Colors.blue.withValues(alpha: 0.3),
               fontWeight: FontWeight.w500,
             ),
           ),
           if (range.end < text.length) TextSpan(text: text.substring(range.end)),
         ],
+      ),
+    );
+  }
+
+  Widget _buildImageWithHighlight(String displayImage) {
+    if (!File(displayImage).existsSync()) {
+      return const Center(child: Icon(Icons.image_not_supported, size: 48));
+    }
+    final imgSize = _currentImageSize;
+    if (imgSize == null) {
+      return Center(child: Image.file(File(displayImage)));
+    }
+
+    return InteractiveViewer(
+      child: Center(
+        child: AspectRatio(
+          aspectRatio: imgSize.width / imgSize.height,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Image.file(File(displayImage), fit: BoxFit.fill),
+              if (_activeOcrLine != null)
+                CustomPaint(
+                  painter: _LineHighlightPainter(box: _activeOcrLine!.box),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -199,12 +265,6 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
     final page = project.pages[_currentIndex];
     final displayImage = page.processedImagePath ?? page.originalImagePath;
-    final activeText = (_activeRange != null &&
-            _activeRange!.end <= page.recognizedText.length)
-        ? page.recognizedText
-            .substring(_activeRange!.start, _activeRange!.end)
-            .trim()
-        : null;
 
     return Scaffold(
       appBar: AppBar(
@@ -235,35 +295,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                         : _buildHighlightedText(context, page.recognizedText),
                   )
                 else
-                  InteractiveViewer(
-                    child: Center(
-                      child: File(displayImage).existsSync()
-                          ? Image.file(File(displayImage))
-                          : const Icon(Icons.image_not_supported, size: 48),
-                    ),
-                  ),
-                if (!_textOnly && activeText != null && activeText.isNotEmpty)
-                  Positioned(
-                    left: 16,
-                    right: 76,
-                    bottom: 16,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black87,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        activeText,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Colors.amberAccent),
-                      ),
-                    ),
-                  ),
+                  _buildImageWithHighlight(displayImage),
                 Positioned(
                   right: 16,
                   bottom: 16,
@@ -341,4 +373,34 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       ),
     );
   }
+}
+
+class _LineHighlightPainter extends CustomPainter {
+  const _LineHighlightPainter({required this.box});
+
+  final NormalizedRect box;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(
+        box.left * size.width,
+        box.top * size.height,
+        box.width * size.width,
+        box.height * size.height,
+      ).inflate(3),
+      const Radius.circular(4),
+    );
+    canvas.drawRRect(
+      rect,
+      Paint()..color = const Color(0x552196F3),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _LineHighlightPainter oldDelegate) =>
+      oldDelegate.box.left != box.left ||
+      oldDelegate.box.top != box.top ||
+      oldDelegate.box.width != box.width ||
+      oldDelegate.box.height != box.height;
 }
