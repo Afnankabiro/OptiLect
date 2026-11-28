@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/services/preferences_service.dart';
 import '../../../core/services/tts_service.dart';
+import '../../ocr/data/ocr_model_manager.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -20,14 +21,61 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   };
 
   late String _ocrLang;
+  late bool _useBestModel;
   late double _ttsSpeed;
+
+  Map<String, bool> _downloadedModels = {};
+  final Map<String, double?> _downloadProgress = {};
 
   @override
   void initState() {
     super.initState();
     final prefs = ref.read(preferencesServiceProvider);
     _ocrLang = prefs.ocrLanguage;
+    _useBestModel = prefs.useBestOcrModel;
     _ttsSpeed = prefs.ttsSpeed;
+    _refreshModelStatus();
+  }
+
+  Future<void> _refreshModelStatus() async {
+    final status =
+        await ref.read(ocrModelManagerProvider).getDownloadedStatus();
+    if (mounted) {
+      setState(() => _downloadedModels = status);
+    }
+  }
+
+  Future<void> _downloadModel(String code) async {
+    if (_downloadProgress[code] != null) return;
+    setState(() => _downloadProgress[code] = 0.0);
+
+    try {
+      await ref.read(ocrModelManagerProvider).downloadModel(
+        code,
+        onProgress: (p) {
+          if (mounted) setState(() => _downloadProgress[code] = p);
+        },
+      );
+      await _refreshModelStatus();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Downloaded high-accuracy $code model.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to download $code model: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _downloadProgress.remove(code));
+    }
+  }
+
+  Future<void> _deleteModel(String code) async {
+    await ref.read(ocrModelManagerProvider).deleteModel(code);
+    await _refreshModelStatus();
   }
 
   Future<void> _pickOcrLanguage() async {
@@ -118,6 +166,52 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             subtitle: Text(_ocrOptions[_ocrLang] ?? _ocrLang),
             onTap: _pickOcrLanguage,
           ),
+          SwitchListTile(
+            secondary: const Icon(Icons.auto_awesome),
+            title: const Text('Use High-Accuracy Models (tessdata_best)'),
+            subtitle: const Text(
+              'Uses downloaded models when available; falls back to fast bundled models.',
+            ),
+            value: _useBestModel,
+            onChanged: (val) async {
+              await ref
+                  .read(preferencesServiceProvider)
+                  .setUseBestOcrModel(val);
+              if (mounted) setState(() => _useBestModel = val);
+            },
+          ),
+          ...OcrModelManager.supportedModels.entries.map((entry) {
+            final code = entry.key;
+            final label = entry.value;
+            final downloaded = _downloadedModels[code] ?? false;
+            final progress = _downloadProgress[code];
+
+            return ListTile(
+              contentPadding: const EdgeInsets.only(left: 56, right: 16),
+              title: Text(label),
+              subtitle: progress != null
+                  ? LinearProgressIndicator(value: progress > 0 ? progress : null)
+                  : Text(downloaded ? 'Downloaded' : 'Not downloaded (~15 MB)'),
+              trailing: progress != null
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : downloaded
+                      ? IconButton(
+                          icon: const Icon(Icons.delete_outline),
+                          tooltip: 'Remove downloaded model',
+                          onPressed: () => _deleteModel(code),
+                        )
+                      : IconButton(
+                          icon: const Icon(Icons.download),
+                          tooltip: 'Download high-accuracy model',
+                          onPressed: () => _downloadModel(code),
+                        ),
+            );
+          }),
+          const Divider(),
           ListTile(
             leading: const Icon(Icons.record_voice_over),
             title: Text(l10n.settingsTts),

@@ -91,6 +91,11 @@ Future<String> _processInIsolate(_ProcessRequest req) async {
     height: cropH,
   );
 
-  await File(req.outputPath).writeAsBytes(img.encodePng(cropped));
+  // 3. Preprocess for OCR: grayscale + normalize dynamic range + slight contrast boost.
+  final gray = img.grayscale(cropped);
+  final normalized = img.normalize(gray, min: 0, max: 255);
+  final enhanced = img.contrast(normalized, contrast: 115);
+
+  await File(req.outputPath).writeAsBytes(img.encodePng(enhanced));
   return req.outputPath;
 }

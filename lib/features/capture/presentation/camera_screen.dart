@@ -164,7 +164,8 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
       final now = DateTime.now();
       final project = ScanProject(
         id: scanId,
-        title: 'Scan ${now.month}/${now.day} ${now.hour}:${now.minute.toString().padLeft(2, '0')}',
+        title:
+            'Scan ${now.month}/${now.day} ${now.hour}:${now.minute.toString().padLeft(2, '0')}',
         createdAt: now,
         updatedAt: now,
         ocrLanguage: ocrLang,
@@ -193,82 +194,119 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
 
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-        leading: IconButton(
-          icon: const Icon(Icons.home),
-          onPressed: _saving ? null : () => context.go('/home'),
-        ),
-        actions: [
-          if (_saving)
-            const Padding(
-              padding: EdgeInsets.all(14),
-              child: SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-            )
-          else
-            IconButton(
-              icon: const Icon(Icons.check),
-              tooltip: l10n.cameraDone,
-              onPressed: _capturedPhotos.isEmpty ? null : _finishSession,
-            ),
-        ],
-      ),
-      body: _buildViewfinder(controller),
-      bottomNavigationBar: SafeArea(
-        child: Container(
-          color: Colors.black,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              _ThumbnailCounter(photos: _capturedPhotos),
-              FloatingActionButton(
-                onPressed: (_initializing || _error != null || _capturing)
-                    ? null
-                    : _takePicture,
-                child: _capturing
-                    ? const SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.camera_alt),
-              ),
-              Row(
-                children: [
-                  IconButton(
-                    color: Colors.white,
-                    icon: Icon(
-                      _flashMode == FlashMode.off
-                          ? Icons.flash_off
-                          : Icons.flash_on,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          _buildFullScreenViewfinder(controller),
+          // Floating top bar
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: SafeArea(
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _OverlayIconButton(
+                      icon: Icons.home,
+                      onPressed: _saving ? null : () => context.go('/home'),
                     ),
-                    onPressed: _toggleFlash,
-                  ),
-                  IconButton(
-                    color: Colors.white,
-                    icon: const Icon(Icons.settings),
-                    onPressed: () => context.push('/settings'),
-                  ),
-                ],
+                    if (_saving)
+                      const CircleAvatar(
+                        backgroundColor: Colors.black54,
+                        child: SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        ),
+                      )
+                    else
+                      _OverlayIconButton(
+                        icon: Icons.check,
+                        tooltip: l10n.cameraDone,
+                        onPressed:
+                            _capturedPhotos.isEmpty ? null : _finishSession,
+                      ),
+                  ],
+                ),
               ),
-            ],
+            ),
           ),
-        ),
+          // Floating bottom controls
+          Positioned(
+            bottom: 0,
+            left: 0,
+            right: 0,
+            child: Container(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.bottomCenter,
+                  end: Alignment.topCenter,
+                  colors: [Colors.black87, Colors.transparent],
+                ),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      _ThumbnailCounter(photos: _capturedPhotos),
+                      FloatingActionButton(
+                        onPressed:
+                            (_initializing || _error != null || _capturing)
+                                ? null
+                                : _takePicture,
+                        child: _capturing
+                            ? const SizedBox(
+                                width: 24,
+                                height: 24,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.camera_alt),
+                      ),
+                      Row(
+                        children: [
+                          _OverlayIconButton(
+                            icon: _flashMode == FlashMode.off
+                                ? Icons.flash_off
+                                : Icons.flash_on,
+                            onPressed: _toggleFlash,
+                          ),
+                          const SizedBox(width: 8),
+                          _OverlayIconButton(
+                            icon: Icons.settings,
+                            onPressed: () => context.push('/settings'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildViewfinder(CameraController? controller) {
+  Widget _buildFullScreenViewfinder(CameraController? controller) {
     if (_initializing) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (_error != null || controller == null || !controller.value.isInitialized) {
+    if (_error != null ||
+        controller == null ||
+        !controller.value.isInitialized) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -292,7 +330,55 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
         ),
       );
     }
-    return Center(child: CameraPreview(controller));
+
+    final previewSize = controller.value.previewSize;
+    if (previewSize == null) {
+      return CameraPreview(controller);
+    }
+
+    final isPortrait =
+        MediaQuery.of(context).orientation == Orientation.portrait;
+    final boxWidth = isPortrait ? previewSize.height : previewSize.width;
+    final boxHeight = isPortrait ? previewSize.width : previewSize.height;
+
+    return ClipRect(
+      child: FittedBox(
+        fit: BoxFit.cover,
+        child: SizedBox(
+          width: boxWidth,
+          height: boxHeight,
+          child: CameraPreview(controller),
+        ),
+      ),
+    );
+  }
+}
+
+class _OverlayIconButton extends StatelessWidget {
+  const _OverlayIconButton({
+    required this.icon,
+    required this.onPressed,
+    this.tooltip,
+  });
+
+  final IconData icon;
+  final VoidCallback? onPressed;
+  final String? tooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.black54,
+      shape: const CircleBorder(),
+      child: IconButton(
+        icon: Icon(
+          icon,
+          color: onPressed == null ? Colors.white38 : Colors.white,
+        ),
+        tooltip: tooltip,
+        onPressed: onPressed,
+      ),
+    );
   }
 }
 
@@ -310,9 +396,9 @@ class _ThumbnailCounter extends StatelessWidget {
         width: 48,
         height: 48,
         decoration: BoxDecoration(
-          color: Colors.white12,
+          color: Colors.black54,
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: Colors.white38),
+          border: Border.all(color: Colors.white54),
         ),
         clipBehavior: Clip.antiAlias,
         child: last != null

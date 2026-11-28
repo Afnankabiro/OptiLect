@@ -11,12 +11,17 @@ class PreferencesService {
   final SharedPreferences _prefs;
 
   static const _ocrLanguageKey = 'ocr_language';
+  static const _useBestModelKey = 'use_best_ocr_model';
   static const _ttsSpeedKey = 'tts_speed';
   static const _localeCodeKey = 'locale_code';
 
   String get ocrLanguage => _prefs.getString(_ocrLanguageKey) ?? 'ben+eng';
   Future<void> setOcrLanguage(String lang) =>
       _prefs.setString(_ocrLanguageKey, lang);
+
+  bool get useBestOcrModel => _prefs.getBool(_useBestModelKey) ?? false;
+  Future<void> setUseBestOcrModel(bool value) =>
+      _prefs.setBool(_useBestModelKey, value);
 
   double get ttsSpeed => _prefs.getDouble(_ttsSpeedKey) ?? 1.0;
   Future<void> setTtsSpeed(double speed) =>
