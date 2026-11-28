@@ -1,0 +1,20 @@
+{
+  "@@locale": "en",
+  "appTitle": "OptiLect",
+  "homeEmptyTitle": "No scans yet",
+  "homeEmptySubtitle": "Tap + to capture pages with your camera",
+  "deleteScan": "Delete",
+  "renameScan": "Rename",
+  "cameraDone": "Done",
+  "editorConfirm": "Confirm",
+  "editorSelectAll": "All",
+  "editorBrush": "Blackout",
+  "editorErase": "Erase",
+  "readerEdit": "Edit",
+  "readerTextView": "Text View",
+  "readerImageView": "Image View",
+  "settingsTitle": "Settings",
+  "settingsOcrLanguages": "OCR Languages",
+  "settingsTts": "TTS Settings",
+  "settingsAbout": "About"
+}

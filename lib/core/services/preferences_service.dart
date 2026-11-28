@@ -1,0 +1,29 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+final preferencesServiceProvider = Provider<PreferencesService>((ref) {
+  throw UnimplementedError('Must be overridden in ProviderScope');
+});
+
+class PreferencesService {
+  PreferencesService(this._prefs);
+
+  final SharedPreferences _prefs;
+
+  static const _ocrLanguageKey = 'ocr_language';
+  static const _ttsSpeedKey = 'tts_speed';
+  static const _localeCodeKey = 'locale_code';
+
+  String get ocrLanguage => _prefs.getString(_ocrLanguageKey) ?? 'ben+eng';
+  Future<void> setOcrLanguage(String lang) =>
+      _prefs.setString(_ocrLanguageKey, lang);
+
+  double get ttsSpeed => _prefs.getDouble(_ttsSpeedKey) ?? 1.0;
+  Future<void> setTtsSpeed(double speed) =>
+      _prefs.setDouble(_ttsSpeedKey, speed);
+
+  String? get localeCode => _prefs.getString(_localeCodeKey);
+  Future<void> setLocaleCode(String? code) => code == null
+      ? _prefs.remove(_localeCodeKey)
+      : _prefs.setString(_localeCodeKey, code);
+}

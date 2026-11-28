@@ -1,0 +1,20 @@
+{
+  "@@locale": "bn",
+  "appTitle": "OptiLect",
+  "homeEmptyTitle": "এখনও কোনো স্ক্যান নেই",
+  "homeEmptySubtitle": "ক্যামেরা দিয়ে ছবি তুলতে + বাটনে ট্যাপ করুন",
+  "deleteScan": "মুছুন",
+  "renameScan": "নাম পরিবর্তন",
+  "cameraDone": "সম্পন্ন",
+  "editorConfirm": "নিশ্চিত করুন",
+  "editorSelectAll": "সব",
+  "editorBrush": "কালো করুন",
+  "editorErase": "মুছুন",
+  "readerEdit": "সম্পাদনা",
+  "readerTextView": "টেক্সট দেখুন",
+  "readerImageView": "ছবি দেখুন",
+  "settingsTitle": "সেটিংস",
+  "settingsOcrLanguages": "ওসিআর ভাষা",
+  "settingsTts": "টিটিএস সেটিংস",
+  "settingsAbout": "সম্পর্কে"
+}
