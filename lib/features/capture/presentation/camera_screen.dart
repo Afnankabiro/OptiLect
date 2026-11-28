@@ -77,7 +77,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
 
       final controller = CameraController(
         backCamera,
-        ResolutionPreset.high,
+        ResolutionPreset.max,
         enableAudio: false,
       );
       await controller.initialize();

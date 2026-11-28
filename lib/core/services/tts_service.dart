@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 
@@ -13,15 +14,27 @@ enum TtsPlaybackState { stopped, playing, paused }
 class TtsService {
   TtsService() {
     _tts.setStartHandler(() => _state = TtsPlaybackState.playing);
-    _tts.setCompletionHandler(() => _state = TtsPlaybackState.stopped);
-    _tts.setCancelHandler(() => _state = TtsPlaybackState.stopped);
+    _tts.setCompletionHandler(() {
+      _state = TtsPlaybackState.stopped;
+      onComplete?.call();
+    });
+    _tts.setCancelHandler(() {
+      _state = TtsPlaybackState.stopped;
+      onComplete?.call();
+    });
     _tts.setPauseHandler(() => _state = TtsPlaybackState.paused);
     _tts.setContinueHandler(() => _state = TtsPlaybackState.playing);
+    _tts.setProgressHandler((text, start, end, word) {
+      onProgress?.call(start, end);
+    });
   }
 
   final FlutterTts _tts = FlutterTts();
   TtsPlaybackState _state = TtsPlaybackState.stopped;
   double _speed = 1.0;
+
+  void Function(int start, int end)? onProgress;
+  VoidCallback? onComplete;
 
   TtsPlaybackState get state => _state;
   double get speed => _speed;
@@ -30,8 +43,6 @@ class TtsService {
   Future<double> setSpeed(double nextSpeed) async {
     final stepped = (nextSpeed * 4).round() / 4.0;
     _speed = stepped.clamp(0.5, 2.0);
-    // flutter_tts speechRate uses 0.5 as normal on some platforms, 1.0 on Android;
-    // tune mapping during Android device testing.
     await _tts.setSpeechRate((_speed * 0.5).clamp(0.25, 1.0));
     return _speed;
   }
