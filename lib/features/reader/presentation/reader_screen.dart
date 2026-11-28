@@ -268,6 +268,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
     return Scaffold(
       appBar: AppBar(
+        centerTitle: true,
+        leading: IconButton(
+          icon: const Icon(Icons.home),
+          onPressed: () {
+            _stopAudio();
+            context.go('/home');
+          },
+        ),
         title: Text('${_currentIndex + 1}/${project.pages.length}'),
         actions: [
           TextButton(
@@ -282,11 +290,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       body: Column(
         children: [
           Expanded(
-            child: Stack(
-              children: [
-                if (_textOnly)
-                  SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 72),
+            child: _textOnly
+                ? SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
                     child: page.recognizedText.isEmpty
                         ? Text(
                             'No text recognized on this page.',
@@ -294,20 +300,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                           )
                         : _buildHighlightedText(context, page.recognizedText),
                   )
-                else
-                  _buildImageWithHighlight(displayImage),
-                Positioned(
-                  right: 16,
-                  bottom: 16,
-                  child: IconButton.filledTonal(
-                    icon: Icon(_textOnly ? Icons.image : Icons.text_fields),
-                    tooltip:
-                        _textOnly ? l10n.readerImageView : l10n.readerTextView,
-                    onPressed: () => setState(() => _textOnly = !_textOnly),
-                  ),
-                ),
-              ],
-            ),
+                : _buildImageWithHighlight(displayImage),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
@@ -324,9 +317,11 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                     label: Text('${_speed.toStringAsFixed(2)}x'),
                   ),
                 ),
-                IconButton(
-                  icon: const Icon(Icons.stop),
-                  onPressed: _stopAudio,
+                IconButton.filledTonal(
+                  icon: Icon(_textOnly ? Icons.image : Icons.text_fields),
+                  tooltip:
+                      _textOnly ? l10n.readerImageView : l10n.readerTextView,
+                  onPressed: () => setState(() => _textOnly = !_textOnly),
                 ),
                 IconButton.filled(
                   icon: Icon(_isPlaying ? Icons.pause : Icons.play_arrow),

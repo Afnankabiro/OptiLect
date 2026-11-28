@@ -130,6 +130,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
     return Scaffold(
       appBar: AppBar(
+        centerTitle: true,
+        leading: IconButton(
+          icon: const Icon(Icons.home),
+          onPressed: _processing ? null : () => context.go('/home'),
+        ),
         title: Text('${_currentIndex + 1}/${_pages.length}'),
         actions: [
           IconButton(
