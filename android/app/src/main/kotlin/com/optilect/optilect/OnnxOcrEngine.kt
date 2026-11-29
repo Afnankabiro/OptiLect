@@ -40,11 +40,7 @@ class OnnxOcrEngine {
 
         val opts = OrtSession.SessionOptions().apply {
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            try {
-                addNnapi()
-            } catch (_: Exception) {
-                // Fall back to CPU execution if NNAPI is unavailable.
-            }
+            setIntraOpNumThreads(4)
         }
 
         detSession = env.createSession(detFile.absolutePath, opts)
@@ -211,7 +207,9 @@ class OnnxOcrEngine {
 
     private fun recognizeLine(rec: OrtSession, lineBitmap: Bitmap): String {
         val targetH = 64
-        val targetW = max(32, (lineBitmap.width * targetH.toFloat() / lineBitmap.height).roundToInt())
+        val targetW = (lineBitmap.width * targetH.toFloat() / max(1, lineBitmap.height))
+            .roundToInt()
+            .coerceIn(32, 1024)
         val resized = Bitmap.createScaledBitmap(lineBitmap, targetW, targetH, true)
         val pixels = IntArray(targetW * targetH)
         resized.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)

@@ -50,9 +50,9 @@ class MainActivity : FlutterActivity() {
                 try {
                     val lines = onnxEngine.recognize(imagePath, modelDir)
                     runOnUiThread { result.success(lines) }
-                } catch (e: Exception) {
+                } catch (t: Throwable) {
                     runOnUiThread {
-                        result.error("ONNX_OCR_FAILED", e.message ?: "Unknown error", null)
+                        result.error("ONNX_OCR_FAILED", t.message ?: t.javaClass.simpleName, null)
                     }
                 }
             }
@@ -82,9 +82,9 @@ class MainActivity : FlutterActivity() {
                 try {
                     processImageNative(originalPath, outputPath, quad, blackouts, maxDim)
                     runOnUiThread { result.success(outputPath) }
-                } catch (e: Exception) {
+                } catch (t: Throwable) {
                     runOnUiThread {
-                        result.error("PROCESS_FAILED", e.message ?: "Unknown error", null)
+                        result.error("PROCESS_FAILED", t.message ?: t.javaClass.simpleName, null)
                     }
                 }
             }
