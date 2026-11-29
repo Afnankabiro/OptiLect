@@ -15,22 +15,20 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Runs offline DBNet text-line detection + CRNN recognition via ONNX Runtime
- * with Android NNAPI (GPU/NPU) acceleration when available.
+ * Runs offline DBNet text-line detection + CRNN recognition via ONNX Runtime.
+ * Loads det and rec sessions sequentially to keep peak Android RAM low.
  */
 class OnnxOcrEngine {
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
-    private var detSession: OrtSession? = null
-    private var recSession: OrtSession? = null
-    private var dictionary: List<String> = emptyList()
-    private var loadedDir: String? = null
 
-    private fun ensureLoaded(modelDir: String) {
-        if (loadedDir == modelDir && detSession != null && recSession != null) {
-            return
+    private fun createOptions(): OrtSession.SessionOptions {
+        return OrtSession.SessionOptions().apply {
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
+            setIntraOpNumThreads(2)
         }
-        close()
+    }
 
+    fun recognize(imagePath: String, modelDir: String): List<Map<String, Any>> {
         val detFile = File(modelDir, "det.onnx")
         val recFile = File(modelDir, "rec.onnx")
         val dictFile = File(modelDir, "bn_dict.txt")
@@ -38,56 +36,49 @@ class OnnxOcrEngine {
             "Missing ONNX model files in $modelDir"
         }
 
-        val opts = OrtSession.SessionOptions().apply {
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            setIntraOpNumThreads(4)
-        }
-
-        detSession = env.createSession(detFile.absolutePath, opts)
-        recSession = env.createSession(recFile.absolutePath, opts)
-        dictionary = dictFile.readLines(Charsets.UTF_8)
-        loadedDir = modelDir
-    }
-
-    fun recognize(imagePath: String, modelDir: String): List<Map<String, Any>> {
-        ensureLoaded(modelDir)
-        val det = detSession!!
-        val rec = recSession!!
-
+        val dictionary = dictFile.readLines(Charsets.UTF_8)
         val bitmap = BitmapFactory.decodeFile(imagePath)
             ?: throw IllegalStateException("Unable to decode image: $imagePath")
 
         try {
-            val lineBoxes = detectLines(det, bitmap)
+            val lineBoxes = createOptions().use { opts ->
+                env.createSession(detFile.absolutePath, opts).use { det ->
+                    detectLines(det, bitmap)
+                }
+            }
             if (lineBoxes.isEmpty()) return emptyList()
 
             val results = mutableListOf<Map<String, Any>>()
             val w = bitmap.width.toFloat()
             val h = bitmap.height.toFloat()
 
-            for (box in lineBoxes) {
-                val left = (box.left * w).roundToInt().coerceIn(0, bitmap.width - 1)
-                val top = (box.top * h).roundToInt().coerceIn(0, bitmap.height - 1)
-                val right = (box.right * w).roundToInt().coerceIn(left + 1, bitmap.width)
-                val bottom = (box.bottom * h).roundToInt().coerceIn(top + 1, bitmap.height)
+            createOptions().use { opts ->
+                env.createSession(recFile.absolutePath, opts).use { rec ->
+                    for (box in lineBoxes.take(120)) {
+                        val left = (box.left * w).roundToInt().coerceIn(0, bitmap.width - 1)
+                        val top = (box.top * h).roundToInt().coerceIn(0, bitmap.height - 1)
+                        val right = (box.right * w).roundToInt().coerceIn(left + 1, bitmap.width)
+                        val bottom = (box.bottom * h).roundToInt().coerceIn(top + 1, bitmap.height)
 
-                val crop = Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
-                val text = try {
-                    recognizeLine(rec, crop)
-                } finally {
-                    crop.recycle()
-                }
+                        val crop = Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
+                        val text = try {
+                            recognizeLine(rec, crop, dictionary)
+                        } finally {
+                            crop.recycle()
+                        }
 
-                if (text.isNotBlank()) {
-                    results.add(
-                        mapOf(
-                            "text" to text,
-                            "left" to box.left.toDouble(),
-                            "top" to box.top.toDouble(),
-                            "right" to box.right.toDouble(),
-                            "bottom" to box.bottom.toDouble(),
-                        ),
-                    )
+                        if (text.isNotBlank()) {
+                            results.add(
+                                mapOf(
+                                    "text" to text,
+                                    "left" to box.left.toDouble(),
+                                    "top" to box.top.toDouble(),
+                                    "right" to box.right.toDouble(),
+                                    "bottom" to box.bottom.toDouble(),
+                                ),
+                            )
+                        }
+                    }
                 }
             }
             return results
@@ -141,7 +132,6 @@ class OnnxOcrEngine {
             }
         }
 
-        // Connected-components extraction on thresholded probability map.
         val visited = BooleanArray(planeSize)
         val boxes = mutableListOf<RectF>()
         val queue = ArrayDeque<Int>()
@@ -205,7 +195,11 @@ class OnnxOcrEngine {
         return boxes
     }
 
-    private fun recognizeLine(rec: OrtSession, lineBitmap: Bitmap): String {
+    private fun recognizeLine(
+        rec: OrtSession,
+        lineBitmap: Bitmap,
+        dictionary: List<String>,
+    ): String {
         val targetH = 64
         val targetW = (lineBitmap.width * targetH.toFloat() / max(1, lineBitmap.height))
             .roundToInt()
@@ -262,10 +256,6 @@ class OnnxOcrEngine {
     }
 
     fun close() {
-        detSession?.close()
-        recSession?.close()
-        detSession = null
-        recSession = null
-        loadedDir = null
+        // Sessions are closed immediately after each recognize() call.
     }
 }

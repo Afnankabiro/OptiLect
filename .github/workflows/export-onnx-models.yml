@@ -73,7 +73,7 @@ jobs:
           torch.onnx.export(
               wrapper,
               dummy_img,
-              "dist_models/rec.onnx",
+              "dist_models/rec_fp32.onnx",
               input_names=["input"],
               output_names=["output"],
               dynamic_axes={
@@ -83,6 +83,16 @@ jobs:
               opset_version=13,
               dynamo=False,
           )
+
+          # Quantize weights to INT8 (~4x smaller RAM & ~2-3x faster on ARM64)
+          from onnxruntime.quantization import quantize_dynamic, QuantType
+          quantize_dynamic(
+              "dist_models/rec_fp32.onnx",
+              "dist_models/rec.onnx",
+              weight_type=QuantType.QInt8,
+          )
+          os.remove("dist_models/rec_fp32.onnx")
+          print(f"Quantized rec.onnx size: {os.path.getsize('dist_models/rec.onnx') / (1024 * 1024):.1f} MiB")
 
           # Verify exported ONNX models with onnxruntime at multiple widths
           import onnxruntime as ort
