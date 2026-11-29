@@ -19,7 +19,7 @@ jobs:
       - name: Install export dependencies
         run: |
           pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          pip install --no-cache-dir easyocr onnx rapidocr-onnxruntime
+          pip install --no-cache-dir easyocr onnx onnxscript rapidocr-onnxruntime
 
       - name: Export det.onnx, rec.onnx, and bn_dict.txt
         run: |
@@ -45,8 +45,8 @@ jobs:
           shutil.copyfile(det_src, "dist_models/det.onnx")
           print(f"Copied detector from {det_src}")
 
-          # 2. Export EasyOCR Bengali+English CRNN recognizer to ONNX
-          reader = easyocr.Reader(['bn', 'en'], gpu=False, verbose=False)
+          # 2. Export EasyOCR Bengali+English CRNN recognizer to ONNX (float32)
+          reader = easyocr.Reader(['bn', 'en'], gpu=False, quantize=False, verbose=False)
           rec_model = reader.recognizer.module if hasattr(reader.recognizer, 'module') else reader.recognizer
           rec_model.eval()
 
