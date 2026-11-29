@@ -150,12 +150,64 @@ class HocrParser {
   }
 }
 
-/// Runs offline Tesseract OCR on processed page images.
+/// Runs offline OCR on processed page images (ONNX Runtime NNAPI when enabled,
+/// falling back to Tesseract).
 class OcrService {
   OcrService(this._prefs);
 
   static const MethodChannel _channel = MethodChannel('tesseract_ocr');
+  static const MethodChannel _onnxChannel =
+      MethodChannel('com.optilect/onnx_ocr');
   final PreferencesService _prefs;
+
+  static OcrResult buildResultFromOnnxLines(List<dynamic> rawLines) {
+    final lines = <OcrLine>[];
+    final buffer = StringBuffer();
+
+    for (final item in rawLines) {
+      if (item is! Map) continue;
+      final cleaned = OcrTextPostProcessor.clean((item['text'] as String?) ?? '');
+      if (cleaned.isEmpty) continue;
+
+      if (buffer.isNotEmpty) buffer.write('\n');
+      final start = buffer.length;
+      buffer.write(cleaned);
+      final end = buffer.length;
+
+      final left = ((item['left'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0);
+      final top = ((item['top'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0);
+      final right =
+          ((item['right'] as num?)?.toDouble() ?? 1).clamp(left, 1.0);
+      final bottom =
+          ((item['bottom'] as num?)?.toDouble() ?? 1).clamp(top, 1.0);
+
+      lines.add(
+        OcrLine(
+          text: cleaned,
+          startOffset: start,
+          endOffset: end,
+          box: NormalizedRect(
+            left: left,
+            top: top,
+            width: right - left,
+            height: bottom - top,
+          ),
+        ),
+      );
+    }
+
+    return OcrResult(text: buffer.toString(), lines: lines);
+  }
+
+  Future<String?> _resolveOnnxDir() async {
+    if (!_prefs.useOnnxGpuOcr || !Platform.isAndroid) return null;
+    final docs = await getApplicationDocumentsDirectory();
+    final dir = '${docs.path}/onnx_models';
+    for (final f in ['det.onnx', 'rec.onnx', 'bn_dict.txt']) {
+      if (!await File('$dir/$f').exists()) return null;
+    }
+    return dir;
+  }
 
   Future<String?> _resolveBestTessDataParent(String language) async {
     if (!_prefs.useBestOcrModel) return null;
@@ -174,6 +226,21 @@ class OcrService {
     String imagePath, {
     required String language,
   }) async {
+    final onnxDir = await _resolveOnnxDir();
+    if (onnxDir != null) {
+      try {
+        final rawLines = await _onnxChannel.invokeMethod<List<dynamic>>(
+          'recognize',
+          {'imagePath': imagePath, 'modelDir': onnxDir},
+        );
+        if (rawLines != null && rawLines.isNotEmpty) {
+          final result = buildResultFromOnnxLines(rawLines);
+          if (result.text.isNotEmpty) return result;
+        }
+      } catch (_) {
+        // Fall back to Tesseract if ONNX fails on an unsupported op.
+      }
+    }
     final bestParent = await _resolveBestTessDataParent(language);
     final tessDataPath = bestParent ??
         await io_helper.loadTessDataToAppDocuments(

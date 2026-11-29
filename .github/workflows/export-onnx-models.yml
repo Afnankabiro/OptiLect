@@ -1,0 +1,94 @@
+name: Export ONNX Bangla OCR Models
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install export dependencies
+        run: |
+          pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install --no-cache-dir easyocr onnx rapidocr-onnxruntime
+
+      - name: Export det.onnx, rec.onnx, and bn_dict.txt
+        run: |
+          mkdir -p dist_models
+          python3 - << 'EOF'
+          import os
+          import shutil
+          import torch
+          import easyocr
+          import rapidocr_onnxruntime
+
+          # 1. Copy lightweight PP-OCRv4 DBNet detector from rapidocr_onnxruntime
+          rapid_dir = os.path.dirname(rapidocr_onnxruntime.__file__)
+          det_src = None
+          for root, _, files in os.walk(rapid_dir):
+              for f in files:
+                  if 'det' in f and f.endswith('.onnx'):
+                      det_src = os.path.join(root, f)
+                      break
+              if det_src:
+                  break
+          assert det_src is not None, "Could not locate det.onnx in rapidocr_onnxruntime"
+          shutil.copyfile(det_src, "dist_models/det.onnx")
+          print(f"Copied detector from {det_src}")
+
+          # 2. Export EasyOCR Bengali+English CRNN recognizer to ONNX
+          reader = easyocr.Reader(['bn', 'en'], gpu=False, verbose=False)
+          rec_model = reader.recognizer.module if hasattr(reader.recognizer, 'module') else reader.recognizer
+          rec_model.eval()
+
+          dummy_img = torch.randn(1, 1, 64, 320)
+          dummy_text = torch.zeros(1, 26, dtype=torch.long)
+
+          class RecWrapper(torch.nn.Module):
+              def __init__(self, model):
+                  super().__init__()
+                  self.model = model
+
+              def forward(self, x):
+                  # EasyOCR recognizer forward(input, text, is_train=False)
+                  return self.model(x, dummy_text, is_train=False)
+
+          wrapper = RecWrapper(rec_model)
+          torch.onnx.export(
+              wrapper,
+              dummy_img,
+              "dist_models/rec.onnx",
+              input_names=["input"],
+              output_names=["output"],
+              dynamic_axes={
+                  "input": {0: "batch", 3: "width"},
+                  "output": {0: "batch", 1: "seq"},
+              },
+              opset_version=13,
+          )
+
+          # 3. Write character dictionary (index 0 = [blank])
+          with open("dist_models/bn_dict.txt", "w", encoding="utf-8") as f:
+              for ch in reader.character:
+                  f.write(f"{ch}\n")
+          print(f"Exported rec.onnx and bn_dict.txt ({len(reader.character)} tokens)")
+          EOF
+
+      - name: Upload ONNX models to GitHub Release (onnx-models-v1)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: onnx-models-v1
+          name: ONNX Bangla+English OCR Models (v1)
+          files: |
+            dist_models/det.onnx
+            dist_models/rec.onnx
+            dist_models/bn_dict.txt

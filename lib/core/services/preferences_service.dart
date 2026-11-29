@@ -12,6 +12,7 @@ class PreferencesService {
 
   static const _ocrLanguageKey = 'ocr_language';
   static const _useBestModelKey = 'use_best_ocr_model';
+  static const _useOnnxGpuKey = 'use_onnx_gpu_ocr';
   static const _ttsSpeedKey = 'tts_speed';
   static const _localeCodeKey = 'locale_code';
 
@@ -22,6 +23,10 @@ class PreferencesService {
   bool get useBestOcrModel => _prefs.getBool(_useBestModelKey) ?? false;
   Future<void> setUseBestOcrModel(bool value) =>
       _prefs.setBool(_useBestModelKey, value);
+
+  bool get useOnnxGpuOcr => _prefs.getBool(_useOnnxGpuKey) ?? false;
+  Future<void> setUseOnnxGpuOcr(bool value) =>
+      _prefs.setBool(_useOnnxGpuKey, value);
 
   double get ttsSpeed => _prefs.getDouble(_ttsSpeedKey) ?? 1.0;
   Future<void> setTtsSpeed(double speed) =>
