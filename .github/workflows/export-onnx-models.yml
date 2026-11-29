@@ -50,6 +50,14 @@ jobs:
           rec_model = reader.recognizer.module if hasattr(reader.recognizer, 'module') else reader.recognizer
           rec_model.eval()
 
+          # Replace AdaptiveAvgPool2d((None, 1)) with ReduceMean over the last dim
+          # so ONNX export supports arbitrary dynamic line widths.
+          class MeanLastDim(torch.nn.Module):
+              def forward(self, x):
+                  return x.mean(dim=-1, keepdim=True)
+
+          rec_model.AdaptiveAvgPool = MeanLastDim()
+
           dummy_img = torch.randn(1, 1, 64, 320)
           dummy_text = torch.zeros(1, 26, dtype=torch.long)
 
@@ -75,6 +83,17 @@ jobs:
               opset_version=13,
               dynamo=False,
           )
+
+          # Verify exported ONNX models with onnxruntime at multiple widths
+          import onnxruntime as ort
+          import numpy as np
+          det_sess = ort.InferenceSession("dist_models/det.onnx", providers=["CPUExecutionProvider"])
+          rec_sess = ort.InferenceSession("dist_models/rec.onnx", providers=["CPUExecutionProvider"])
+          for w in (320, 480):
+              out = rec_sess.run(None, {"input": np.zeros((1, 1, 64, w), dtype=np.float32)})[0]
+              print(f"Verified rec.onnx for width={w} -> output shape {out.shape}")
+          det_out = det_sess.run(None, {det_sess.get_inputs()[0].name: np.zeros((1, 3, 64, 64), dtype=np.float32)})[0]
+          print(f"Verified det.onnx -> output shape {det_out.shape}")
 
           # 3. Write character dictionary (index 0 = [blank])
           chars = getattr(reader, "character", None) or reader.converter.character
