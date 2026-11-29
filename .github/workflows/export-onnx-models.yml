@@ -84,11 +84,12 @@ jobs:
               dynamo=False,
           )
 
-          # Quantize weights to INT8 (~4x smaller RAM & ~2-3x faster on ARM64)
+          # Quantize MatMul/LSTM weights to INT8 (~4x smaller RAM, avoids ConvInteger on mobile)
           from onnxruntime.quantization import quantize_dynamic, QuantType
           quantize_dynamic(
               "dist_models/rec_fp32.onnx",
               "dist_models/rec.onnx",
+              op_types_to_quantize=["MatMul", "LSTM"],
               weight_type=QuantType.QInt8,
           )
           os.remove("dist_models/rec_fp32.onnx")
