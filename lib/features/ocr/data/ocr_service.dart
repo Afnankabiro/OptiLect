@@ -15,10 +15,15 @@ final ocrServiceProvider = Provider<OcrService>((ref) {
 });
 
 class OcrResult {
-  const OcrResult({required this.text, required this.lines});
+  const OcrResult({
+    required this.text,
+    required this.lines,
+    this.fallbackReason,
+  });
 
   final String text;
   final List<OcrLine> lines;
+  final String? fallbackReason;
 }
 
 /// Cleans raw Tesseract OCR output for smoother reading and TTS playback.
@@ -226,19 +231,27 @@ class OcrService {
     String imagePath, {
     required String language,
   }) async {
-    final onnxDir = await _resolveOnnxDir();
-    if (onnxDir != null) {
-      try {
-        final rawLines = await _onnxChannel.invokeMethod<List<dynamic>>(
-          'recognize',
-          {'imagePath': imagePath, 'modelDir': onnxDir},
-        );
-        if (rawLines != null && rawLines.isNotEmpty) {
-          final result = buildResultFromOnnxLines(rawLines);
-          if (result.text.isNotEmpty) return result;
+    String? fallbackReason;
+    if (_prefs.useOnnxGpuOcr) {
+      final onnxDir = await _resolveOnnxDir();
+      if (onnxDir == null) {
+        fallbackReason =
+            'ONNX models not downloaded — fell back to Tesseract.';
+      } else {
+        try {
+          final rawLines = await _onnxChannel.invokeMethod<List<dynamic>>(
+            'recognize',
+            {'imagePath': imagePath, 'modelDir': onnxDir},
+          );
+          if (rawLines != null && rawLines.isNotEmpty) {
+            final result = buildResultFromOnnxLines(rawLines);
+            if (result.text.isNotEmpty) return result;
+          }
+          fallbackReason =
+              'ONNX detected no text — fell back to Tesseract.';
+        } catch (e) {
+          fallbackReason = 'ONNX failed ($e) — fell back to Tesseract.';
         }
-      } catch (_) {
-        // Fall back to Tesseract if ONNX fails on an unsupported op.
       }
     }
     final bestParent = await _resolveBestTessDataParent(language);
@@ -257,7 +270,13 @@ class OcrService {
 
     if (hocr != null && hocr.contains('ocr_page')) {
       final parsed = HocrParser.parse(hocr);
-      if (parsed.text.isNotEmpty) return parsed;
+      if (parsed.text.isNotEmpty) {
+        return OcrResult(
+          text: parsed.text,
+          lines: parsed.lines,
+          fallbackReason: fallbackReason,
+        );
+      }
     }
 
     final raw = await TesseractOcr.extractText(
@@ -268,6 +287,10 @@ class OcrService {
         tessDataPath: bestParent,
       ),
     );
-    return OcrResult(text: OcrTextPostProcessor.clean(raw), lines: const []);
+    return OcrResult(
+      text: OcrTextPostProcessor.clean(raw),
+      lines: const [],
+      fallbackReason: fallbackReason,
+    );
   }
 }

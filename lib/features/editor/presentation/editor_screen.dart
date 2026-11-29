@@ -93,6 +93,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       final dir = await storage.projectDir(project.id);
 
       final processedPages = <ScanPage>[];
+      String? fallbackNotice;
       for (var i = 0; i < _pages.length; i++) {
         if (mounted) {
           setState(() {
@@ -106,6 +107,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           procPath,
           language: project.ocrLanguage,
         );
+        fallbackNotice ??= ocrResult.fallbackReason;
         processedPages.add(
           page.copyWith(
             processedImagePath: procPath,
@@ -122,6 +124,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       await ref.read(scanLibraryProvider.notifier).saveProject(updated);
 
       if (mounted) {
+        if (fallbackNotice != null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(fallbackNotice)),
+          );
+        }
         context.go('/reader/${project.id}');
       }
     } catch (e) {
