@@ -59,8 +59,7 @@ jobs:
                   self.model = model
 
               def forward(self, x):
-                  # EasyOCR recognizer forward(input, text, is_train=False)
-                  return self.model(x, dummy_text, is_train=False)
+                  return self.model(x, dummy_text)
 
           wrapper = RecWrapper(rec_model)
           torch.onnx.export(
@@ -74,13 +73,15 @@ jobs:
                   "output": {0: "batch", 1: "seq"},
               },
               opset_version=13,
+              dynamo=False,
           )
 
           # 3. Write character dictionary (index 0 = [blank])
+          chars = getattr(reader, "character", None) or reader.converter.character
           with open("dist_models/bn_dict.txt", "w", encoding="utf-8") as f:
-              for ch in reader.character:
+              for ch in chars:
                   f.write(f"{ch}\n")
-          print(f"Exported rec.onnx and bn_dict.txt ({len(reader.character)} tokens)")
+          print(f"Exported rec.onnx and bn_dict.txt ({len(chars)} tokens)")
           EOF
 
       - name: Upload ONNX models to GitHub Release (onnx-models-v1)
