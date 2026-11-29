@@ -210,18 +210,23 @@ class OnnxOcrEngine {
     }
 
     private fun recognizeLine(rec: OrtSession, lineBitmap: Bitmap): String {
-        val targetH = 64
-        val targetW = max(32, (lineBitmap.width * targetH.toFloat() / lineBitmap.height).roundToInt())
+        // PaddleOCR PP-OCRv4 rec input: [1, 3, 48, W] BGR normalized to [-1, 1].
+        val targetH = 48
+        val targetW = (lineBitmap.width * targetH.toFloat() / max(1, lineBitmap.height))
+            .roundToInt()
+            .coerceIn(32, 1024)
         val resized = Bitmap.createScaledBitmap(lineBitmap, targetW, targetH, true)
         val pixels = IntArray(targetW * targetH)
         resized.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
         if (resized != lineBitmap) resized.recycle()
 
-        val buf = FloatBuffer.allocate(targetW * targetH)
+        val planeSize = targetW * targetH
+        val buf = FloatBuffer.allocate(3 * planeSize)
         for (i in pixels.indices) {
             val c = pixels[i]
-            val gray = (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)) / 255f
-            buf.put(i, (gray - 0.5f) / 0.5f)
+            buf.put(i, ((Color.blue(c) / 255f) - 0.5f) / 0.5f)
+            buf.put(planeSize + i, ((Color.green(c) / 255f) - 0.5f) / 0.5f)
+            buf.put(2 * planeSize + i, ((Color.red(c) / 255f) - 0.5f) / 0.5f)
         }
         buf.rewind()
 
@@ -229,7 +234,7 @@ class OnnxOcrEngine {
         val tensor = OnnxTensor.createTensor(
             env,
             buf,
-            longArrayOf(1, 1, targetH.toLong(), targetW.toLong()),
+            longArrayOf(1, 3, targetH.toLong(), targetW.toLong()),
         )
 
         tensor.use { t ->
@@ -240,6 +245,7 @@ class OnnxOcrEngine {
                 val numClasses = shape[2].toInt()
                 val fb = outTensor.floatBuffer
 
+                // PaddleOCR CTC: 0 = blank, 1..N = dictionary[idx - 1], N+1 = space.
                 val sb = StringBuilder()
                 var prevIdx = -1
                 for (tStep in 0 until seqLen) {
@@ -253,8 +259,13 @@ class OnnxOcrEngine {
                             bestIdx = c
                         }
                     }
-                    if (bestIdx != 0 && bestIdx != prevIdx && bestIdx < dictionary.size) {
-                        sb.append(dictionary[bestIdx])
+                    if (bestIdx != 0 && bestIdx != prevIdx) {
+                        val charIdx = bestIdx - 1
+                        if (charIdx < dictionary.size) {
+                            sb.append(dictionary[charIdx])
+                        } else if (charIdx == dictionary.size) {
+                            sb.append(' ')
+                        }
                     }
                     prevIdx = bestIdx
                 }
