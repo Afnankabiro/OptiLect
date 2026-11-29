@@ -43,6 +43,10 @@ android {
 
     buildTypes {
         release {
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             val keystorePath = System.getenv("OPTILECT_KEYSTORE_PATH")
             signingConfig = if (!keystorePath.isNullOrEmpty()) {
                 signingConfigs.getByName("release")

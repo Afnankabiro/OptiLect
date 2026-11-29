@@ -71,14 +71,15 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   TextRange? _activeRange;
   OcrLine? _activeOcrLine;
   Size? _currentImageSize;
+  late final TtsService _tts;
 
   @override
   void initState() {
     super.initState();
     _speed = ref.read(preferencesServiceProvider).ttsSpeed;
-    final tts = ref.read(ttsServiceProvider);
-    tts.setSpeed(_speed);
-    tts.onProgress = (start, end) {
+    _tts = ref.read(ttsServiceProvider);
+    _tts.setSpeed(_speed);
+    _tts.onProgress = (start, end) {
       final project = _project;
       if (!mounted || project == null || project.pages.isEmpty) return;
       final page = project.pages[_currentIndex];
@@ -91,7 +92,7 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         });
       }
     };
-    tts.onComplete = () {
+    _tts.onComplete = () {
       if (mounted) {
         setState(() {
           _isPlaying = false;
@@ -105,9 +106,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 
   @override
   void dispose() {
-    final tts = ref.read(ttsServiceProvider);
-    tts.onProgress = null;
-    tts.onComplete = null;
+    _tts.onProgress = null;
+    _tts.onComplete = null;
     super.dispose();
   }
 
