@@ -22,9 +22,42 @@ import kotlin.math.roundToInt
 
 class MainActivity : FlutterActivity() {
     private val executor = Executors.newSingleThreadExecutor()
+    private val onnxEngine = OnnxOcrEngine()
+
+    override fun onDestroy() {
+        onnxEngine.close()
+        executor.shutdown()
+        super.onDestroy()
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.optilect/onnx_ocr",
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "recognize") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val imagePath = call.argument<String>("imagePath")
+            val modelDir = call.argument<String>("modelDir")
+            if (imagePath == null || modelDir == null) {
+                result.error("INVALID_ARGS", "Missing imagePath or modelDir", null)
+                return@setMethodCallHandler
+            }
+            executor.execute {
+                try {
+                    val lines = onnxEngine.recognize(imagePath, modelDir)
+                    runOnUiThread { result.success(lines) }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        result.error("ONNX_OCR_FAILED", e.message ?: "Unknown error", null)
+                    }
+                }
+            }
+        }
+
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.optilect/image_processor",

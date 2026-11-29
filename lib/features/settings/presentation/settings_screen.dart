@@ -22,10 +22,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   late String _ocrLang;
   late bool _useBestModel;
+  late bool _useOnnxGpu;
   late double _ttsSpeed;
 
   Map<String, bool> _downloadedModels = {};
   final Map<String, double?> _downloadProgress = {};
+  bool _onnxReady = false;
+  double? _onnxProgress;
 
   @override
   void initState() {
@@ -33,16 +36,52 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final prefs = ref.read(preferencesServiceProvider);
     _ocrLang = prefs.ocrLanguage;
     _useBestModel = prefs.useBestOcrModel;
+    _useOnnxGpu = prefs.useOnnxGpuOcr;
     _ttsSpeed = prefs.ttsSpeed;
     _refreshModelStatus();
   }
 
   Future<void> _refreshModelStatus() async {
-    final status =
-        await ref.read(ocrModelManagerProvider).getDownloadedStatus();
+    final manager = ref.read(ocrModelManagerProvider);
+    final status = await manager.getDownloadedStatus();
+    final onnx = await manager.isOnnxReady();
     if (mounted) {
-      setState(() => _downloadedModels = status);
+      setState(() {
+        _downloadedModels = status;
+        _onnxReady = onnx;
+      });
     }
+  }
+
+  Future<void> _downloadOnnx() async {
+    if (_onnxProgress != null) return;
+    setState(() => _onnxProgress = 0.0);
+    try {
+      await ref.read(ocrModelManagerProvider).downloadOnnxModels(
+        onProgress: (p) {
+          if (mounted) setState(() => _onnxProgress = p);
+        },
+      );
+      await _refreshModelStatus();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Downloaded ONNX GPU OCR models.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('ONNX model download failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _onnxProgress = null);
+    }
+  }
+
+  Future<void> _deleteOnnx() async {
+    await ref.read(ocrModelManagerProvider).deleteOnnxModels();
+    await _refreshModelStatus();
   }
 
   Future<void> _downloadModel(String code) async {
@@ -211,6 +250,45 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
             );
           }),
+          const Divider(),
+          SwitchListTile(
+            secondary: const Icon(Icons.memory),
+            title: const Text('GPU / NNAPI OCR (ONNX Runtime)'),
+            subtitle: const Text(
+              'Uses hardware-accelerated ONNX models when downloaded; falls back to Tesseract.',
+            ),
+            value: _useOnnxGpu,
+            onChanged: (val) async {
+              await ref
+                  .read(preferencesServiceProvider)
+                  .setUseOnnxGpuOcr(val);
+              if (mounted) setState(() => _useOnnxGpu = val);
+            },
+          ),
+          ListTile(
+            contentPadding: const EdgeInsets.only(left: 56, right: 16),
+            title: const Text('ONNX Bangla + English Pack'),
+            subtitle: _onnxProgress != null
+                ? LinearProgressIndicator(
+                    value: _onnxProgress! > 0 ? _onnxProgress : null,
+                  )
+                : Text(_onnxReady ? 'Downloaded' : 'Not downloaded'),
+            trailing: _onnxProgress != null
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : _onnxReady
+                    ? IconButton(
+                        icon: const Icon(Icons.delete_outline),
+                        onPressed: _deleteOnnx,
+                      )
+                    : IconButton(
+                        icon: const Icon(Icons.download),
+                        onPressed: _downloadOnnx,
+                      ),
+          ),
           const Divider(),
           ListTile(
             leading: const Icon(Icons.record_voice_over),
