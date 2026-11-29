@@ -33,6 +33,70 @@ class NormalizedRect {
       );
 }
 
+/// 4-point normalized quadrilateral (0.0 to 1.0) for perspective cropping.
+class CropQuad {
+  const CropQuad({
+    required this.topLeft,
+    required this.topRight,
+    required this.bottomRight,
+    required this.bottomLeft,
+  });
+
+  static const full = CropQuad(
+    topLeft: Offset(0, 0),
+    topRight: Offset(1, 0),
+    bottomRight: Offset(1, 1),
+    bottomLeft: Offset(0, 1),
+  );
+
+  factory CropQuad.fromRect(NormalizedRect r) => CropQuad(
+        topLeft: Offset(r.left, r.top),
+        topRight: Offset(r.left + r.width, r.top),
+        bottomRight: Offset(r.left + r.width, r.top + r.height),
+        bottomLeft: Offset(r.left, r.top + r.height),
+      );
+
+  final Offset topLeft;
+  final Offset topRight;
+  final Offset bottomRight;
+  final Offset bottomLeft;
+
+  CropQuad copyWith({
+    Offset? topLeft,
+    Offset? topRight,
+    Offset? bottomRight,
+    Offset? bottomLeft,
+  }) {
+    return CropQuad(
+      topLeft: topLeft ?? this.topLeft,
+      topRight: topRight ?? this.topRight,
+      bottomRight: bottomRight ?? this.bottomRight,
+      bottomLeft: bottomLeft ?? this.bottomLeft,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'topLeft': {'x': topLeft.dx, 'y': topLeft.dy},
+        'topRight': {'x': topRight.dx, 'y': topRight.dy},
+        'bottomRight': {'x': bottomRight.dx, 'y': bottomRight.dy},
+        'bottomLeft': {'x': bottomLeft.dx, 'y': bottomLeft.dy},
+      };
+
+  factory CropQuad.fromJson(Map<String, dynamic> json) {
+    Offset readPt(String key) {
+      final m = json[key] as Map<String, dynamic>;
+      return Offset((m['x'] as num).toDouble(), (m['y'] as num).toDouble());
+    }
+
+    return CropQuad(
+      topLeft: readPt('topLeft'),
+      topRight: readPt('topRight'),
+      bottomRight: readPt('bottomRight'),
+      bottomLeft: readPt('bottomLeft'),
+    );
+  }
+}
+
 /// A recognized OCR line with its normalized bounding box and text offsets.
 class OcrLine {
   const OcrLine({
@@ -93,21 +157,23 @@ class BlackoutStroke {
 
 /// A single captured page inside a multi-page [ScanProject].
 class ScanPage {
-  const ScanPage({
+  ScanPage({
     required this.id,
     required this.pageIndex,
     required this.originalImagePath,
     this.cropRect = NormalizedRect.full,
+    CropQuad? cropQuad,
     this.blackouts = const [],
     this.processedImagePath,
     this.recognizedText = '',
     this.ocrLines = const [],
-  });
+  }) : cropQuad = cropQuad ?? CropQuad.fromRect(cropRect);
 
   final String id;
   final int pageIndex;
   final String originalImagePath;
   final NormalizedRect cropRect;
+  final CropQuad cropQuad;
   final List<BlackoutStroke> blackouts;
   final String? processedImagePath;
   final String recognizedText;
@@ -116,6 +182,7 @@ class ScanPage {
   ScanPage copyWith({
     int? pageIndex,
     NormalizedRect? cropRect,
+    CropQuad? cropQuad,
     List<BlackoutStroke>? blackouts,
     String? processedImagePath,
     String? recognizedText,
@@ -126,6 +193,7 @@ class ScanPage {
       pageIndex: pageIndex ?? this.pageIndex,
       originalImagePath: originalImagePath,
       cropRect: cropRect ?? this.cropRect,
+      cropQuad: cropQuad ?? this.cropQuad,
       blackouts: blackouts ?? this.blackouts,
       processedImagePath: processedImagePath ?? this.processedImagePath,
       recognizedText: recognizedText ?? this.recognizedText,
@@ -138,29 +206,36 @@ class ScanPage {
         'pageIndex': pageIndex,
         'originalImagePath': originalImagePath,
         'cropRect': cropRect.toJson(),
+        'cropQuad': cropQuad.toJson(),
         'blackouts': blackouts.map((b) => b.toJson()).toList(),
         'processedImagePath': processedImagePath,
         'recognizedText': recognizedText,
         'ocrLines': ocrLines.map((l) => l.toJson()).toList(),
       };
 
-  factory ScanPage.fromJson(Map<String, dynamic> json) => ScanPage(
-        id: json['id'] as String,
-        pageIndex: json['pageIndex'] as int,
-        originalImagePath: json['originalImagePath'] as String,
-        cropRect: NormalizedRect.fromJson(
-          json['cropRect'] as Map<String, dynamic>,
-        ),
-        blackouts: (json['blackouts'] as List<dynamic>)
-            .map((b) => BlackoutStroke.fromJson(b as Map<String, dynamic>))
-            .toList(),
-        processedImagePath: json['processedImagePath'] as String?,
-        recognizedText: (json['recognizedText'] as String?) ?? '',
-        ocrLines: (json['ocrLines'] as List<dynamic>?)
-                ?.map((l) => OcrLine.fromJson(l as Map<String, dynamic>))
-                .toList() ??
-            const [],
-      );
+  factory ScanPage.fromJson(Map<String, dynamic> json) {
+    final rect = NormalizedRect.fromJson(
+      json['cropRect'] as Map<String, dynamic>,
+    );
+    final quadJson = json['cropQuad'] as Map<String, dynamic>?;
+    return ScanPage(
+      id: json['id'] as String,
+      pageIndex: json['pageIndex'] as int,
+      originalImagePath: json['originalImagePath'] as String,
+      cropRect: rect,
+      cropQuad:
+          quadJson != null ? CropQuad.fromJson(quadJson) : CropQuad.fromRect(rect),
+      blackouts: (json['blackouts'] as List<dynamic>)
+          .map((b) => BlackoutStroke.fromJson(b as Map<String, dynamic>))
+          .toList(),
+      processedImagePath: json['processedImagePath'] as String?,
+      recognizedText: (json['recognizedText'] as String?) ?? '',
+      ocrLines: (json['ocrLines'] as List<dynamic>?)
+              ?.map((l) => OcrLine.fromJson(l as Map<String, dynamic>))
+              .toList() ??
+          const [],
+    );
+  }
 }
 
 /// A saved multi-page scan project shown on the Home library grid.

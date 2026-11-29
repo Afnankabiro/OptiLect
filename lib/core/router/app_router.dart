@@ -17,13 +17,19 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/camera',
-        builder: (context, state) => const CameraScreen(),
+        builder: (context, state) => CameraScreen(
+          existingScanId: state.uri.queryParameters['scanId'],
+        ),
       ),
       GoRoute(
         path: '/editor/:scanId',
-        builder: (context, state) => EditorScreen(
-          scanId: state.pathParameters['scanId']!,
-        ),
+        builder: (context, state) {
+          final pageParam = state.uri.queryParameters['page'];
+          return EditorScreen(
+            scanId: state.pathParameters['scanId']!,
+            initialPage: int.tryParse(pageParam ?? '') ?? 0,
+          );
+        },
       ),
       GoRoute(
         path: '/reader/:scanId',

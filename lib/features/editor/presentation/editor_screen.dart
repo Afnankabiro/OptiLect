@@ -15,9 +15,14 @@ import '../data/image_processor.dart';
 enum _EditorTool { crop, brush, erase }
 
 class EditorScreen extends ConsumerStatefulWidget {
-  const EditorScreen({super.key, required this.scanId});
+  const EditorScreen({
+    super.key,
+    required this.scanId,
+    this.initialPage = 0,
+  });
 
   final String scanId;
+  final int initialPage;
 
   @override
   ConsumerState<EditorScreen> createState() => _EditorScreenState();
@@ -42,11 +47,29 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final project =
         await ref.read(scanStorageServiceProvider).loadProject(widget.scanId);
     if (!mounted) return;
+    final pages = project?.pages ?? [];
     setState(() {
       _project = project;
-      _pages = project?.pages ?? [];
+      _pages = pages;
+      _currentIndex = pages.isEmpty
+          ? 0
+          : widget.initialPage.clamp(0, pages.length - 1);
       _loading = false;
     });
+  }
+
+  Future<void> _addMorePages() async {
+    final project = _project;
+    if (project == null || _processing) return;
+    // Persist any in-progress crop/blackout edits before opening camera.
+    final updated = project.copyWith(
+      updatedAt: DateTime.now(),
+      pages: _pages,
+    );
+    await ref.read(scanLibraryProvider.notifier).saveProject(updated);
+    if (mounted) {
+      context.go('/camera?scanId=${project.id}');
+    }
   }
 
   void _updateCurrentPage(ScanPage Function(ScanPage page) transform) {
@@ -77,7 +100,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           });
         }
         final page = _pages[i];
-        final procPath = '${dir.path}/page_${i}_proc.png';
+        final procPath = '${dir.path}/page_${page.id}_proc.png';
         await ImageProcessor.processPage(page: page, outputPath: procPath);
         final ocrResult = await ocr.extractWithLines(
           procPath,
@@ -155,8 +178,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     key: ValueKey(currentPage.id),
                     page: currentPage,
                     tool: _tool,
-                    onCropChanged: (rect) => _updateCurrentPage(
-                      (p) => p.copyWith(cropRect: rect),
+                    onQuadChanged: (quad) => _updateCurrentPage(
+                      (p) => p.copyWith(cropQuad: quad),
                     ),
                     onBlackoutsChanged: (strokes) => _updateCurrentPage(
                       (p) => p.copyWith(blackouts: strokes),
@@ -201,7 +224,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           TextButton(
             onPressed: () {
               _updateCurrentPage(
-                (p) => p.copyWith(cropRect: NormalizedRect.full),
+                (p) => p.copyWith(
+                  cropRect: NormalizedRect.full,
+                  cropQuad: CropQuad.full,
+                ),
               );
               setState(() => _tool = _EditorTool.crop);
             },
@@ -243,9 +269,32 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-        itemCount: _pages.length,
+        itemCount: _pages.length + 1,
         separatorBuilder: (_, __) => const SizedBox(width: 8),
         itemBuilder: (context, index) {
+          if (index == _pages.length) {
+            return GestureDetector(
+              onTap: _processing ? null : _addMorePages,
+              child: Container(
+                width: 54,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: Theme.of(context).colorScheme.primary,
+                    width: 1.5,
+                  ),
+                  color: Theme.of(context)
+                      .colorScheme
+                      .primaryContainer
+                      .withValues(alpha: 0.4),
+                ),
+                child: Icon(
+                  Icons.add_a_photo_outlined,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+              ),
+            );
+          }
           final selected = index == _currentIndex;
           return GestureDetector(
             onTap: () => setState(() => _currentIndex = index),
@@ -273,20 +322,29 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 }
 
-enum _CropHandle { topLeft, topRight, bottomLeft, bottomRight }
+enum _QuadHandle {
+  topLeft,
+  topRight,
+  bottomRight,
+  bottomLeft,
+  topEdge,
+  rightEdge,
+  bottomEdge,
+  leftEdge,
+}
 
 class _CropAndBlackoutCanvas extends StatefulWidget {
   const _CropAndBlackoutCanvas({
     super.key,
     required this.page,
     required this.tool,
-    required this.onCropChanged,
+    required this.onQuadChanged,
     required this.onBlackoutsChanged,
   });
 
   final ScanPage page;
   final _EditorTool tool;
-  final ValueChanged<NormalizedRect> onCropChanged;
+  final ValueChanged<CropQuad> onQuadChanged;
   final ValueChanged<List<BlackoutStroke>> onBlackoutsChanged;
 
   @override
@@ -295,7 +353,8 @@ class _CropAndBlackoutCanvas extends StatefulWidget {
 
 class _CropAndBlackoutCanvasState extends State<_CropAndBlackoutCanvas> {
   Size? _imageSize;
-  _CropHandle? _activeHandle;
+  _QuadHandle? _activeHandle;
+  Offset? _lastNormDrag;
   List<Offset>? _activeStroke;
 
   @override
@@ -323,6 +382,9 @@ class _CropAndBlackoutCanvasState extends State<_CropAndBlackoutCanvas> {
     );
   }
 
+  Offset _clampPt(Offset pt) =>
+      Offset(pt.dx.clamp(0.0, 1.0), pt.dy.clamp(0.0, 1.0));
+
   void _onPanStart(DragStartDetails details, Size box) {
     final norm = _toNormalized(details.localPosition, box);
     if (widget.tool == _EditorTool.brush) {
@@ -334,6 +396,7 @@ class _CropAndBlackoutCanvasState extends State<_CropAndBlackoutCanvas> {
       return;
     }
     _activeHandle = _hitTestHandle(details.localPosition, box);
+    _lastNormDrag = norm;
   }
 
   void _onPanUpdate(DragUpdateDetails details, Size box) {
@@ -349,36 +412,49 @@ class _CropAndBlackoutCanvasState extends State<_CropAndBlackoutCanvas> {
     final handle = _activeHandle;
     if (handle == null) return;
 
-    const minSize = 0.08;
-    final r = widget.page.cropRect;
-    var left = r.left;
-    var top = r.top;
-    var right = r.left + r.width;
-    var bottom = r.top + r.height;
+    final prev = _lastNormDrag ?? norm;
+    final delta = norm - prev;
+    _lastNormDrag = norm;
 
+    final q = widget.page.cropQuad;
     switch (handle) {
-      case _CropHandle.topLeft:
-        left = norm.dx.clamp(0.0, right - minSize);
-        top = norm.dy.clamp(0.0, bottom - minSize);
-      case _CropHandle.topRight:
-        right = norm.dx.clamp(left + minSize, 1.0);
-        top = norm.dy.clamp(0.0, bottom - minSize);
-      case _CropHandle.bottomLeft:
-        left = norm.dx.clamp(0.0, right - minSize);
-        bottom = norm.dy.clamp(top + minSize, 1.0);
-      case _CropHandle.bottomRight:
-        right = norm.dx.clamp(left + minSize, 1.0);
-        bottom = norm.dy.clamp(top + minSize, 1.0);
+      case _QuadHandle.topLeft:
+        widget.onQuadChanged(q.copyWith(topLeft: norm));
+      case _QuadHandle.topRight:
+        widget.onQuadChanged(q.copyWith(topRight: norm));
+      case _QuadHandle.bottomRight:
+        widget.onQuadChanged(q.copyWith(bottomRight: norm));
+      case _QuadHandle.bottomLeft:
+        widget.onQuadChanged(q.copyWith(bottomLeft: norm));
+      case _QuadHandle.topEdge:
+        widget.onQuadChanged(
+          q.copyWith(
+            topLeft: _clampPt(q.topLeft + Offset(0, delta.dy)),
+            topRight: _clampPt(q.topRight + Offset(0, delta.dy)),
+          ),
+        );
+      case _QuadHandle.bottomEdge:
+        widget.onQuadChanged(
+          q.copyWith(
+            bottomLeft: _clampPt(q.bottomLeft + Offset(0, delta.dy)),
+            bottomRight: _clampPt(q.bottomRight + Offset(0, delta.dy)),
+          ),
+        );
+      case _QuadHandle.leftEdge:
+        widget.onQuadChanged(
+          q.copyWith(
+            topLeft: _clampPt(q.topLeft + Offset(delta.dx, 0)),
+            bottomLeft: _clampPt(q.bottomLeft + Offset(delta.dx, 0)),
+          ),
+        );
+      case _QuadHandle.rightEdge:
+        widget.onQuadChanged(
+          q.copyWith(
+            topRight: _clampPt(q.topRight + Offset(delta.dx, 0)),
+            bottomRight: _clampPt(q.bottomRight + Offset(delta.dx, 0)),
+          ),
+        );
     }
-
-    widget.onCropChanged(
-      NormalizedRect(
-        left: left,
-        top: top,
-        width: right - left,
-        height: bottom - top,
-      ),
-    );
   }
 
   void _onPanEnd(DragEndDetails details) {
@@ -390,6 +466,7 @@ class _CropAndBlackoutCanvasState extends State<_CropAndBlackoutCanvas> {
       setState(() => _activeStroke = null);
     }
     _activeHandle = null;
+    _lastNormDrag = null;
   }
 
   void _eraseNear(Offset norm) {
@@ -402,25 +479,35 @@ class _CropAndBlackoutCanvasState extends State<_CropAndBlackoutCanvas> {
     }
   }
 
-  _CropHandle? _hitTestHandle(Offset local, Size box) {
-    final r = widget.page.cropRect;
-    final corners = {
-      _CropHandle.topLeft: Offset(r.left * box.width, r.top * box.height),
-      _CropHandle.topRight:
-          Offset((r.left + r.width) * box.width, r.top * box.height),
-      _CropHandle.bottomLeft:
-          Offset(r.left * box.width, (r.top + r.height) * box.height),
-      _CropHandle.bottomRight: Offset(
-        (r.left + r.width) * box.width,
-        (r.top + r.height) * box.height,
-      ),
+  _QuadHandle? _hitTestHandle(Offset local, Size box) {
+    Offset toPx(Offset n) => Offset(n.dx * box.width, n.dy * box.height);
+    final q = widget.page.cropQuad;
+    final tl = toPx(q.topLeft);
+    final tr = toPx(q.topRight);
+    final br = toPx(q.bottomRight);
+    final bl = toPx(q.bottomLeft);
+
+    final handles = <_QuadHandle, Offset>{
+      _QuadHandle.topLeft: tl,
+      _QuadHandle.topRight: tr,
+      _QuadHandle.bottomRight: br,
+      _QuadHandle.bottomLeft: bl,
+      _QuadHandle.topEdge: (tl + tr) / 2,
+      _QuadHandle.rightEdge: (tr + br) / 2,
+      _QuadHandle.bottomEdge: (bl + br) / 2,
+      _QuadHandle.leftEdge: (tl + bl) / 2,
     };
-    for (final entry in corners.entries) {
-      if ((entry.value - local).distance <= 32) {
-        return entry.key;
+
+    _QuadHandle? closest;
+    var bestDist = 34.0;
+    for (final entry in handles.entries) {
+      final d = (entry.value - local).distance;
+      if (d <= bestDist) {
+        bestDist = d;
+        closest = entry.key;
       }
     }
-    return null;
+    return closest;
   }
 
   @override
@@ -449,7 +536,7 @@ class _CropAndBlackoutCanvasState extends State<_CropAndBlackoutCanvas> {
                   ),
                   CustomPaint(
                     painter: _OverlayPainter(
-                      cropRect: widget.page.cropRect,
+                      cropQuad: widget.page.cropQuad,
                       strokes: widget.page.blackouts,
                       activeStroke: _activeStroke,
                     ),
@@ -466,12 +553,12 @@ class _CropAndBlackoutCanvasState extends State<_CropAndBlackoutCanvas> {
 
 class _OverlayPainter extends CustomPainter {
   const _OverlayPainter({
-    required this.cropRect,
+    required this.cropQuad,
     required this.strokes,
     required this.activeStroke,
   });
 
-  final NormalizedRect cropRect;
+  final CropQuad cropQuad;
   final List<BlackoutStroke> strokes;
   final List<Offset>? activeStroke;
 
@@ -513,42 +600,70 @@ class _OverlayPainter extends CustomPainter {
       drawStroke(activeStroke!, 0.04);
     }
 
-    // 2. Dim outside crop region and draw crop border + handles.
-    final rect = Rect.fromLTWH(
-      cropRect.left * size.width,
-      cropRect.top * size.height,
-      cropRect.width * size.width,
-      cropRect.height * size.height,
-    );
+    // 2. Dim outside 4-point quad and draw cyan border + corner & edge handles.
+    Offset toPx(Offset n) => Offset(n.dx * size.width, n.dy * size.height);
+    final tl = toPx(cropQuad.topLeft);
+    final tr = toPx(cropQuad.topRight);
+    final br = toPx(cropQuad.bottomRight);
+    final bl = toPx(cropQuad.bottomLeft);
+
+    final quadPath = Path()
+      ..moveTo(tl.dx, tl.dy)
+      ..lineTo(tr.dx, tr.dy)
+      ..lineTo(br.dx, br.dy)
+      ..lineTo(bl.dx, bl.dy)
+      ..close();
 
     final dimPath = Path()
       ..addRect(Offset.zero & size)
-      ..addRect(rect)
+      ..addPath(quadPath, Offset.zero)
       ..fillType = PathFillType.evenOdd;
     canvas.drawPath(dimPath, Paint()..color = Colors.black45);
 
-    canvas.drawRect(
-      rect,
+    const accent = Color(0xFF26C6DA);
+    canvas.drawPath(
+      quadPath,
       Paint()
-        ..color = Colors.white
+        ..color = accent
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2,
+        ..strokeWidth = 2.5,
     );
 
-    final handlePaint = Paint()..color = Colors.white;
-    for (final corner in [
-      rect.topLeft,
-      rect.topRight,
-      rect.bottomLeft,
-      rect.bottomRight,
-    ]) {
-      canvas.drawCircle(corner, 9, handlePaint);
+    final fillPaint = Paint()..color = Colors.white;
+    final borderPaint = Paint()
+      ..color = accent
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.5;
+
+    for (final corner in [tl, tr, br, bl]) {
+      canvas.drawCircle(corner, 9, fillPaint);
+      canvas.drawCircle(corner, 9, borderPaint);
     }
+
+    void drawEdgePill(Offset a, Offset b) {
+      final mid = (a + b) / 2;
+      final angle = math.atan2(b.dy - a.dy, b.dx - a.dx);
+      canvas.save();
+      canvas.translate(mid.dx, mid.dy);
+      canvas.rotate(angle);
+      final pill = RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset.zero, width: 26, height: 8),
+        const Radius.circular(4),
+      );
+      canvas.drawRRect(pill, fillPaint);
+      canvas.drawRRect(pill, borderPaint);
+      canvas.restore();
+    }
+
+    drawEdgePill(tl, tr);
+    drawEdgePill(tr, br);
+    drawEdgePill(bl, br);
+    drawEdgePill(tl, bl);
   }
 
   @override
   bool shouldRepaint(covariant _OverlayPainter oldDelegate) =>
-      oldDelegate.cropRect != cropRect ||
+      oldDelegate.cropQuad != cropQuad ||
       oldDelegate.strokes != strokes ||
       oldDelegate.activeStroke != activeStroke;
 }

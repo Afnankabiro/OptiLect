@@ -14,7 +14,7 @@ void main() {
       updatedAt: now,
       ocrLanguage: 'ben+eng',
       pages: [
-        const ScanPage(
+        ScanPage(
           id: 'page-1',
           pageIndex: 0,
           originalImagePath: '/tmp/orig.jpg',

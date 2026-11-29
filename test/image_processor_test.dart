@@ -61,4 +61,35 @@ void main() {
       await tempDir.delete(recursive: true);
     }
   });
+
+  test('ImageProcessor caps output resolution to maxOutputDimension', () async {
+    final tempDir = await Directory.systemTemp.createTemp('optilect_cap_');
+    try {
+      final origPath = '${tempDir.path}/huge.png';
+      final outPath = '${tempDir.path}/proc.png';
+
+      final huge = img.Image(width: 3600, height: 2400);
+      img.fill(huge, color: img.ColorRgb8(255, 255, 255));
+      await File(origPath).writeAsBytes(img.encodePng(huge, level: 1));
+
+      final page = ScanPage(
+        id: 'p2',
+        pageIndex: 0,
+        originalImagePath: origPath,
+        cropQuad: const CropQuad(
+          topLeft: Offset(0.05, 0.05),
+          topRight: Offset(0.95, 0.1),
+          bottomRight: Offset(0.95, 0.95),
+          bottomLeft: Offset(0.05, 0.9),
+        ),
+      );
+
+      await ImageProcessor.processPage(page: page, outputPath: outPath);
+      final result = img.decodeImage(await File(outPath).readAsBytes())!;
+      expect(result.width, lessThanOrEqualTo(ImageProcessor.maxOutputDimension));
+      expect(result.height, lessThanOrEqualTo(ImageProcessor.maxOutputDimension));
+    } finally {
+      await tempDir.delete(recursive: true);
+    }
+  });
 }

@@ -13,7 +13,9 @@ import '../../../core/services/scan_storage_service.dart';
 import '../../library/presentation/scan_library_controller.dart';
 
 class CameraScreen extends ConsumerStatefulWidget {
-  const CameraScreen({super.key});
+  const CameraScreen({super.key, this.existingScanId});
+
+  final String? existingScanId;
 
   @override
   ConsumerState<CameraScreen> createState() => _CameraScreenState();
@@ -142,39 +144,50 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
 
     try {
       const uuid = Uuid();
-      final scanId = uuid.v4();
       final storage = ref.read(scanStorageServiceProvider);
-      final dir = await storage.projectDir(scanId);
-      final ocrLang = ref.read(preferencesServiceProvider).ocrLanguage;
+      final existingId = widget.existingScanId;
+      final existingProject =
+          existingId != null ? await storage.loadProject(existingId) : null;
 
-      final pages = <ScanPage>[];
+      final scanId = existingProject?.id ?? uuid.v4();
+      final dir = await storage.projectDir(scanId);
+      final ocrLang = existingProject?.ocrLanguage ??
+          ref.read(preferencesServiceProvider).ocrLanguage;
+      final startIndex = existingProject?.pages.length ?? 0;
+
+      final newPages = <ScanPage>[];
       for (var i = 0; i < _capturedPhotos.length; i++) {
         final pageId = uuid.v4();
-        final destPath = '${dir.path}/page_${i}_orig.jpg';
+        final destPath = '${dir.path}/page_${pageId}_orig.jpg';
         await File(_capturedPhotos[i].path).copy(destPath);
-        pages.add(
+        newPages.add(
           ScanPage(
             id: pageId,
-            pageIndex: i,
+            pageIndex: startIndex + i,
             originalImagePath: destPath,
           ),
         );
       }
 
       final now = DateTime.now();
-      final project = ScanProject(
-        id: scanId,
-        title:
-            'Scan ${now.month}/${now.day} ${now.hour}:${now.minute.toString().padLeft(2, '0')}',
-        createdAt: now,
-        updatedAt: now,
-        ocrLanguage: ocrLang,
-        pages: pages,
-      );
+      final project = existingProject != null
+          ? existingProject.copyWith(
+              updatedAt: now,
+              pages: [...existingProject.pages, ...newPages],
+            )
+          : ScanProject(
+              id: scanId,
+              title:
+                  'Scan ${now.month}/${now.day} ${now.hour}:${now.minute.toString().padLeft(2, '0')}',
+              createdAt: now,
+              updatedAt: now,
+              ocrLanguage: ocrLang,
+              pages: newPages,
+            );
 
       await ref.read(scanLibraryProvider.notifier).saveProject(project);
       if (mounted) {
-        context.go('/editor/$scanId');
+        context.go('/editor/$scanId?page=$startIndex');
       }
     } catch (e) {
       if (mounted) {
@@ -211,8 +224,14 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     _OverlayIconButton(
-                      icon: Icons.home,
-                      onPressed: _saving ? null : () => context.go('/home'),
+                      icon: widget.existingScanId != null
+                          ? Icons.arrow_back
+                          : Icons.home,
+                      onPressed: _saving
+                          ? null
+                          : () => widget.existingScanId != null
+                              ? context.go('/editor/${widget.existingScanId}')
+                              : context.go('/home'),
                     ),
                     if (_saving)
                       const CircleAvatar(

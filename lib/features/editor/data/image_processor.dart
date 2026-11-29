@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
@@ -10,18 +11,21 @@ class _ProcessRequest {
   const _ProcessRequest({
     required this.originalPath,
     required this.outputPath,
-    required this.cropRect,
+    required this.cropQuad,
     required this.blackouts,
   });
 
   final String originalPath;
   final String outputPath;
-  final NormalizedRect cropRect;
+  final CropQuad cropQuad;
   final List<BlackoutStroke> blackouts;
 }
 
-/// Applies blackout redactions and cropping in a background isolate.
+/// Applies blackout redactions, 4-point perspective crop, resolution cap,
+/// and grayscale contrast enhancement in a background isolate.
 class ImageProcessor {
+  static const int maxOutputDimension = 1800;
+
   static Future<String> processPage({
     required ScanPage page,
     required String outputPath,
@@ -31,7 +35,7 @@ class ImageProcessor {
       _ProcessRequest(
         originalPath: page.originalImagePath,
         outputPath: outputPath,
-        cropRect: page.cropRect,
+        cropQuad: page.cropQuad,
         blackouts: page.blackouts,
       ),
     );
@@ -78,24 +82,46 @@ Future<String> _processInIsolate(_ProcessRequest req) async {
     }
   }
 
-  // 2. Crop to the normalized rectangle.
-  final cropX = (req.cropRect.left * w).round().clamp(0, w - 1);
-  final cropY = (req.cropRect.top * h).round().clamp(0, h - 1);
-  final cropW = (req.cropRect.width * w).round().clamp(1, w - cropX);
-  final cropH = (req.cropRect.height * h).round().clamp(1, h - cropY);
-  final cropped = img.copyCrop(
+  // 2. Perspective-rectify (or crop) using the 4-point CropQuad, capped at
+  //    [ImageProcessor.maxOutputDimension] for fast OCR without losing clarity.
+  img.Point toPx(Offset norm) => img.Point(
+        (norm.dx * (w - 1)).clamp(0, w - 1),
+        (norm.dy * (h - 1)).clamp(0, h - 1),
+      );
+
+  final tl = toPx(req.cropQuad.topLeft);
+  final tr = toPx(req.cropQuad.topRight);
+  final br = toPx(req.cropQuad.bottomRight);
+  final bl = toPx(req.cropQuad.bottomLeft);
+
+  double dist(img.Point a, img.Point b) =>
+      math.sqrt(math.pow(b.x - a.x, 2) + math.pow(b.y - a.y, 2));
+
+  var outW = math.max(dist(tl, tr), dist(bl, br)).round().clamp(1, w);
+  var outH = math.max(dist(tl, bl), dist(tr, br)).round().clamp(1, h);
+
+  final maxEdge = math.max(outW, outH);
+  if (maxEdge > ImageProcessor.maxOutputDimension) {
+    final scale = ImageProcessor.maxOutputDimension / maxEdge;
+    outW = math.max(1, (outW * scale).round());
+    outH = math.max(1, (outH * scale).round());
+  }
+
+  final rectified = img.copyRectify(
     image,
-    x: cropX,
-    y: cropY,
-    width: cropW,
-    height: cropH,
+    topLeft: tl,
+    topRight: tr,
+    bottomLeft: bl,
+    bottomRight: br,
+    toImage: img.Image(width: outW, height: outH),
+    interpolation: img.Interpolation.linear,
   );
 
-  // 3. Preprocess for OCR: grayscale + normalize dynamic range + slight contrast boost.
-  final gray = img.grayscale(cropped);
+  // 3. Preprocess for OCR: grayscale + normalize dynamic range + contrast boost.
+  final gray = img.grayscale(rectified);
   final normalized = img.normalize(gray, min: 0, max: 255);
   final enhanced = img.contrast(normalized, contrast: 115);
 
-  await File(req.outputPath).writeAsBytes(img.encodePng(enhanced));
+  await File(req.outputPath).writeAsBytes(img.encodePng(enhanced, level: 1));
   return req.outputPath;
 }
