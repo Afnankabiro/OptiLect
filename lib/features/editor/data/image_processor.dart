@@ -1,8 +1,8 @@
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 
 import '../../../core/models/scan_project.dart';
@@ -22,14 +22,32 @@ class _ProcessRequest {
 }
 
 /// Applies blackout redactions, 4-point perspective crop, resolution cap,
-/// and grayscale contrast enhancement in a background isolate.
+/// and grayscale contrast enhancement. Uses native Android Bitmap/Skia when
+/// available, with a pure-Dart isolate fallback for tests and other platforms.
 class ImageProcessor {
-  static const int maxOutputDimension = 1800;
+  static const int maxOutputDimension = 1400;
+  static const MethodChannel _channel =
+      MethodChannel('com.optilect/image_processor');
 
   static Future<String> processPage({
     required ScanPage page,
     required String outputPath,
-  }) {
+  }) async {
+    if (Platform.isAndroid) {
+      try {
+        final result = await _channel.invokeMethod<String>('processPage', {
+          'originalPath': page.originalImagePath,
+          'outputPath': outputPath,
+          'cropQuad': page.cropQuad.toJson(),
+          'blackouts': page.blackouts.map((b) => b.toJson()).toList(),
+          'maxDimension': maxOutputDimension,
+        });
+        if (result != null) return result;
+      } on MissingPluginException {
+        // Fall back to Dart isolate in unit tests.
+      }
+    }
+
     return compute(
       _processInIsolate,
       _ProcessRequest(
@@ -49,12 +67,10 @@ Future<String> _processInIsolate(_ProcessRequest req) async {
     throw StateError('Unable to decode image: ${req.originalPath}');
   }
 
-  // Normalize EXIF orientation so coordinates match what the user saw.
   final image = img.bakeOrientation(decoded);
   final w = image.width;
   final h = image.height;
 
-  // 1. Burn solid black strokes onto the image so Tesseract ignores masked text.
   final black = img.ColorRgb8(0, 0, 0);
   final minDim = math.min(w, h).toDouble();
   for (final stroke in req.blackouts) {
@@ -82,8 +98,6 @@ Future<String> _processInIsolate(_ProcessRequest req) async {
     }
   }
 
-  // 2. Perspective-rectify (or crop) using the 4-point CropQuad, capped at
-  //    [ImageProcessor.maxOutputDimension] for fast OCR without losing clarity.
   img.Point toPx(Offset norm) => img.Point(
         (norm.dx * (w - 1)).clamp(0, w - 1),
         (norm.dy * (h - 1)).clamp(0, h - 1),
@@ -117,7 +131,6 @@ Future<String> _processInIsolate(_ProcessRequest req) async {
     interpolation: img.Interpolation.linear,
   );
 
-  // 3. Preprocess for OCR: grayscale + normalize dynamic range + contrast boost.
   final gray = img.grayscale(rectified);
   final normalized = img.normalize(gray, min: 0, max: 255);
   final enhanced = img.contrast(normalized, contrast: 115);
