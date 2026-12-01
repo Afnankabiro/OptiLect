@@ -271,9 +271,24 @@ class OnnxOcrEngine {
                     }
                     prevIdx = bestIdx
                 }
-                return sb.toString().trim()
+                return cleanBanglaOcrText(sb.toString())
             }
         }
+    }
+
+    private fun cleanBanglaOcrText(raw: String): String {
+        var text = raw.trim()
+        if (text.isEmpty()) return ""
+        // Remove stray spaces before Bangla dependent signs (kar, hasant, anusvara, visarga, chandrabindu, nukta)
+        text = text.replace(Regex("\\s+([\u0981-\u0983\u09BC\u09BE-\u09CD\u09D7])"), "$1")
+        // Collapse duplicate hasants or duplicate dependent vowel signs from CTC jitter
+        text = text.replace(Regex("\u09CD{2,}"), "\u09CD")
+        text = text.replace(Regex("([\u09BE-\u09CC])\\1+"), "$1")
+        // Strip orphan hasant at the start of a line or right after whitespace
+        text = text.replace(Regex("(^|\\s)\u09CD+"), "$1")
+        // Tighten spaces before common punctuation
+        text = text.replace(Regex("\\s+([।,.;:!?\\)\\]])"), "$1")
+        return text.replace(Regex("\\s{2,}"), " ").trim()
     }
 
     fun close() {
