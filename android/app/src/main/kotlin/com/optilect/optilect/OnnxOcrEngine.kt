@@ -103,7 +103,7 @@ class OnnxOcrEngine {
     private fun detectLines(det: OrtSession, bitmap: Bitmap): List<RectF> {
         val srcW = bitmap.width
         val srcH = bitmap.height
-        val maxSide = 960
+        val maxSide = 1280
         val scale = min(1f, maxSide.toFloat() / max(srcW, srcH).toFloat())
         val targetW = max(32, (((srcW * scale) / 32f).roundToInt()) * 32)
         val targetH = max(32, (((srcH * scale) / 32f).roundToInt()) * 32)
@@ -191,8 +191,10 @@ class OnnxOcrEngine {
                 val bw = maxX - minX + 1
                 val bh = maxY - minY + 1
                 if (bw >= 8 && bh >= 5) {
-                    val padX = (bw * 0.02f + 4f)
-                    val padY = (bh * 0.15f + 2f)
+                    // DBNet predicts shrunk text-center kernels (~0.4-0.5x height); unclip vertically
+                    // so Bangla matra (top) and kar/hasant (bottom) are not clipped.
+                    val padX = (bw * 0.04f + 6f)
+                    val padY = (bh * 0.60f + 4f)
                     boxes.add(
                         RectF(
                             ((minX - padX) / targetW).coerceIn(0f, 1f),
@@ -205,7 +207,7 @@ class OnnxOcrEngine {
             }
         }
 
-        boxes.sortWith(compareBy<RectF> { it.top }.thenBy { it.left })
+        boxes.sortWith(compareBy<RectF> { (it.top * 50f).roundToInt() }.thenBy { it.left })
         return boxes
     }
 
