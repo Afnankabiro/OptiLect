@@ -5,11 +5,13 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Color
 import android.graphics.RectF
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.ArrayDeque
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -38,12 +40,15 @@ class OnnxOcrEngine {
             "Missing ONNX model files in $modelDir"
         }
 
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
         val opts = OrtSession.SessionOptions().apply {
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            setIntraOpNumThreads(threads)
+            setInterOpNumThreads(1)
             try {
-                addNnapi()
+                addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
             } catch (_: Exception) {
-                // Fall back to CPU execution if NNAPI is unavailable.
+                // Fall back to default CPU execution if XNNPACK is unavailable.
             }
         }
 
@@ -65,24 +70,41 @@ class OnnxOcrEngine {
             val lineBoxes = detectLines(det, bitmap)
             if (lineBoxes.isEmpty()) return emptyList()
 
-            val results = mutableListOf<Map<String, Any>>()
             val w = bitmap.width.toFloat()
             val h = bitmap.height.toFloat()
+            val prepared = ArrayList<PreparedLine>(lineBoxes.size)
 
-            for (box in lineBoxes) {
+            for ((idx, box) in lineBoxes.withIndex()) {
                 val left = (box.left * w).roundToInt().coerceIn(0, bitmap.width - 1)
                 val top = (box.top * h).roundToInt().coerceIn(0, bitmap.height - 1)
                 val right = (box.right * w).roundToInt().coerceIn(left + 1, bitmap.width)
                 val bottom = (box.bottom * h).roundToInt().coerceIn(top + 1, bitmap.height)
 
                 val crop = Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
-                val text = try {
-                    recognizeLine(rec, crop)
+                try {
+                    prepared.add(prepareLine(idx, box, crop))
                 } finally {
                     crop.recycle()
                 }
+            }
 
+            // Sort by width so batched lines share similar lengths with minimal zero-padding.
+            val decoded = arrayOfNulls<String>(prepared.size)
+            val byWidth = prepared.sortedBy { it.targetW }
+            val batchSize = 8
+            for (start in byWidth.indices step batchSize) {
+                val batch = byWidth.subList(start, min(start + batchSize, byWidth.size))
+                val texts = recognizeBatch(rec, batch)
+                for (i in batch.indices) {
+                    decoded[batch[i].index] = texts[i]
+                }
+            }
+
+            val results = mutableListOf<Map<String, Any>>()
+            for (i in lineBoxes.indices) {
+                val text = decoded[i].orEmpty()
                 if (text.isNotBlank()) {
+                    val box = lineBoxes[i]
                     results.add(
                         mapOf(
                             "text" to text,
@@ -114,17 +136,28 @@ class OnnxOcrEngine {
         if (resized != bitmap) resized.recycle()
 
         val planeSize = targetW * targetH
-        val inputBuf = FloatBuffer.allocate(3 * planeSize)
-        val mean = floatArrayOf(0.485f, 0.456f, 0.406f)
-        val std = floatArrayOf(0.229f, 0.224f, 0.225f)
+        val arr = FloatArray(3 * planeSize)
+        val mean0 = 0.485f
+        val mean1 = 0.456f
+        val mean2 = 0.406f
+        val invStd0 = 1f / 0.229f
+        val invStd1 = 1f / 0.224f
+        val invStd2 = 1f / 0.225f
+        val inv255 = 1f / 255f
 
         for (i in 0 until planeSize) {
             val c = pixels[i]
-            inputBuf.put(i, ((Color.red(c) / 255f) - mean[0]) / std[0])
-            inputBuf.put(planeSize + i, ((Color.green(c) / 255f) - mean[1]) / std[1])
-            inputBuf.put(2 * planeSize + i, ((Color.blue(c) / 255f) - mean[2]) / std[2])
+            arr[i] = (((c shr 16) and 0xFF) * inv255 - mean0) * invStd0
+            arr[planeSize + i] = (((c shr 8) and 0xFF) * inv255 - mean1) * invStd1
+            arr[2 * planeSize + i] = ((c and 0xFF) * inv255 - mean2) * invStd2
         }
-        inputBuf.rewind()
+        val inputBuf = ByteBuffer.allocateDirect(arr.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(arr)
+                rewind()
+            }
 
         val inputName = det.inputNames.first()
         val tensor = OnnxTensor.createTensor(
@@ -211,8 +244,15 @@ class OnnxOcrEngine {
         return boxes
     }
 
-    private fun recognizeLine(rec: OrtSession, lineBitmap: Bitmap): String {
-        // PaddleOCR PP-OCRv4 rec input: [1, 3, 48, W] BGR normalized to [-1, 1].
+    private class PreparedLine(
+        val index: Int,
+        val box: RectF,
+        val targetW: Int,
+        val channels: FloatArray,
+    )
+
+    private fun prepareLine(index: Int, box: RectF, lineBitmap: Bitmap): PreparedLine {
+        // PaddleOCR PP-OCRv4 rec input: [B, 3, 48, W] BGR normalized to [-1, 1].
         val targetH = 48
         val targetW = (lineBitmap.width * targetH.toFloat() / max(1, lineBitmap.height))
             .roundToInt()
@@ -223,22 +263,54 @@ class OnnxOcrEngine {
         if (resized != lineBitmap) resized.recycle()
 
         val planeSize = targetW * targetH
-        val buf = FloatBuffer.allocate(3 * planeSize)
+        val arr = FloatArray(3 * planeSize)
+        val scale = 2f / 255f
         for (i in pixels.indices) {
             val c = pixels[i]
-            buf.put(i, ((Color.blue(c) / 255f) - 0.5f) / 0.5f)
-            buf.put(planeSize + i, ((Color.green(c) / 255f) - 0.5f) / 0.5f)
-            buf.put(2 * planeSize + i, ((Color.red(c) / 255f) - 0.5f) / 0.5f)
+            arr[i] = (c and 0xFF) * scale - 1f
+            arr[planeSize + i] = ((c shr 8) and 0xFF) * scale - 1f
+            arr[2 * planeSize + i] = ((c shr 16) and 0xFF) * scale - 1f
         }
-        buf.rewind()
+        return PreparedLine(index, box, targetW, arr)
+    }
+
+    private fun recognizeBatch(rec: OrtSession, batch: List<PreparedLine>): List<String> {
+        val targetH = 48
+        val maxW = ((batch.maxOf { it.targetW } + 7) / 8) * 8
+        val batchPlane = targetH * maxW
+        val batchSampleSize = 3 * batchPlane
+        val padded = FloatArray(batch.size * batchSampleSize)
+
+        for (b in batch.indices) {
+            val item = batch[b]
+            val srcW = item.targetW
+            val srcPlane = targetH * srcW
+            val dstBase = b * batchSampleSize
+            for (c in 0 until 3) {
+                val srcChanBase = c * srcPlane
+                val dstChanBase = dstBase + c * batchPlane
+                for (y in 0 until targetH) {
+                    System.arraycopy(item.channels, srcChanBase + y * srcW, padded, dstChanBase + y * maxW, srcW)
+                }
+            }
+        }
+
+        val buf = ByteBuffer.allocateDirect(padded.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(padded)
+                rewind()
+            }
 
         val inputName = rec.inputNames.first()
         val tensor = OnnxTensor.createTensor(
             env,
             buf,
-            longArrayOf(1, 3, targetH.toLong(), targetW.toLong()),
+            longArrayOf(batch.size.toLong(), 3, targetH.toLong(), maxW.toLong()),
         )
 
+        val out = ArrayList<String>(batch.size)
         tensor.use { t ->
             rec.run(mapOf(inputName to t)).use { outputs ->
                 val outTensor = outputs[0] as OnnxTensor
@@ -248,32 +320,37 @@ class OnnxOcrEngine {
                 val fb = outTensor.floatBuffer
 
                 // PaddleOCR CTC: 0 = blank, 1..N = dictionary[idx - 1], N+1 = space.
-                val sb = StringBuilder()
-                var prevIdx = -1
-                for (tStep in 0 until seqLen) {
-                    var bestIdx = 0
-                    var bestVal = Float.NEGATIVE_INFINITY
-                    val base = tStep * numClasses
-                    for (c in 0 until numClasses) {
-                        val v = fb.get(base + c)
-                        if (v > bestVal) {
-                            bestVal = v
-                            bestIdx = c
+                for (b in batch.indices) {
+                    val validSteps = min(seqLen, ceil(batch[b].targetW / 8.0).toInt() + 2)
+                    val batchOffset = b * seqLen * numClasses
+                    val sb = StringBuilder()
+                    var prevIdx = -1
+                    for (tStep in 0 until validSteps) {
+                        var bestIdx = 0
+                        var bestVal = Float.NEGATIVE_INFINITY
+                        val base = batchOffset + tStep * numClasses
+                        for (c in 0 until numClasses) {
+                            val v = fb.get(base + c)
+                            if (v > bestVal) {
+                                bestVal = v
+                                bestIdx = c
+                            }
                         }
-                    }
-                    if (bestIdx != 0 && bestIdx != prevIdx) {
-                        val charIdx = bestIdx - 1
-                        if (charIdx < dictionary.size) {
-                            sb.append(dictionary[charIdx])
-                        } else if (charIdx == dictionary.size) {
-                            sb.append(' ')
+                        if (bestIdx != 0 && bestIdx != prevIdx) {
+                            val charIdx = bestIdx - 1
+                            if (charIdx < dictionary.size) {
+                                sb.append(dictionary[charIdx])
+                            } else if (charIdx == dictionary.size) {
+                                sb.append(' ')
+                            }
                         }
+                        prevIdx = bestIdx
                     }
-                    prevIdx = bestIdx
+                    out.add(cleanBanglaOcrText(sb.toString()))
                 }
-                return cleanBanglaOcrText(sb.toString())
             }
         }
+        return out
     }
 
     private fun cleanBanglaOcrText(raw: String): String {
