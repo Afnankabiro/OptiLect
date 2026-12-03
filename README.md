@@ -56,6 +56,33 @@ flutter build apk --release --split-per-abi
 
 ---
 
+## Custom OCR Training Metrics Reference
+
+When training the custom Bangla + English PP-OCRv4 recognition model ([train_bangla_ppocr.ipynb](scripts/train_bangla_ppocr.ipynb)), PaddleOCR logs the following metrics:
+
+| Parameter | Meaning |
+| --- | --- |
+| `epoch` | Current epoch / total configured epochs (e.g. `[13/18]`). |
+| `global_step` | Total optimizer batches processed so far across epochs. |
+| `lr` | Current learning rate from the Cosine + warmup schedule. |
+| `acc` | **Exact full-line accuracy** (`0.0–1.0`): fraction of lines matched 100% character-for-character (strict—even 1 wrong diacritic marks the line `0`). |
+| `norm_edit_dis` | **Character-level similarity** (`0.0–1.0`, `1 - normalized Levenshtein distance`). Best indicator of overall reading accuracy (e.g. `0.80` ≈ ~80%+ character similarity). |
+| `CTCLoss` | Loss for the primary CTC recognition head (used at inference in `rec.onnx`). Lower is better. |
+| `NRTRLoss` | Loss for the auxiliary NRTR attention head (used during training to guide CTC accuracy; stripped on ONNX export). |
+| `loss` | Combined training loss (`CTCLoss + NRTRLoss`). |
+| `avg_reader_cost` | Average seconds per batch spent loading/decoding images on CPU. |
+| `avg_batch_cost` | Average total seconds per batch (data loading + GPU forward/backward). |
+| `avg_samples` | Average batch size over the logging window. |
+| `ips` | Training throughput in **images (samples) per second**. |
+| `eta` | Estimated time remaining until the final epoch finishes. |
+| `max_mem_reserved` / `max_mem_allocated` | Peak GPU VRAM reserved by Paddle / actively allocated by tensors (in MB). |
+| `cur metric` / `best metric` | Validation set evaluation results (`acc`, `norm_edit_dis`, `fps`) run every `eval_batch_step` iterations; `best_accuracy` is saved whenever `cur metric` beats `best metric`. |
+| `fps` | Validation inference speed (images/sec). |
+| `is_float16` | Whether the checkpoint was saved in FP16 (`False` = standard FP32). |
+| `best_epoch` / `start_epoch` | Epoch of the best validation checkpoint, and the starting epoch when resuming. |
+
+---
+
 ## License
 
 OptiLect is licensed under the **GNU General Public License v3.0 (GPL-3.0-or-later)**. See the `LICENSE` file for details.
