@@ -17,7 +17,7 @@ class OcrModelManager {
   static const defaultBaseUrl =
       'https://github.com/tesseract-ocr/tessdata_best/raw/main';
   static const defaultOnnxBaseUrl =
-      'https://github.com/Afnankabiro/OptiLect/releases/download/onnx-models-v1';
+      'https://github.com/Afnankabiro/OptiLect/releases/download/onnx-models-v2';
   static const onnxModelFiles = ['det.onnx', 'rec.onnx', 'bn_dict.txt'];
 
   static const supportedModels = <String, String>{

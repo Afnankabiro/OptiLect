@@ -54,7 +54,7 @@ class OnnxOcrEngine {
 
         detSession = env.createSession(detFile.absolutePath, opts)
         recSession = env.createSession(recFile.absolutePath, opts)
-        dictionary = dictFile.readLines(Charsets.UTF_8)
+        dictionary = dictFile.readLines(Charsets.UTF_8).filter { it.isNotEmpty() }
         loadedDir = modelDir
     }
 
@@ -252,11 +252,11 @@ class OnnxOcrEngine {
     )
 
     private fun prepareLine(index: Int, box: RectF, lineBitmap: Bitmap): PreparedLine {
-        // PaddleOCR PP-OCRv4 rec input: [B, 3, 48, W] BGR normalized to [-1, 1].
-        val targetH = 48
+        // BanglaCRNNv2 rec input: [B, 3, 64, W] RGB normalized with ImageNet mean/std.
+        val targetH = 64
         val targetW = (lineBitmap.width * targetH.toFloat() / max(1, lineBitmap.height))
             .roundToInt()
-            .coerceIn(32, 1024)
+            .coerceIn(16, 1024)
         val resized = Bitmap.createScaledBitmap(lineBitmap, targetW, targetH, true)
         val pixels = IntArray(targetW * targetH)
         resized.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
@@ -264,19 +264,25 @@ class OnnxOcrEngine {
 
         val planeSize = targetW * targetH
         val arr = FloatArray(3 * planeSize)
-        val scale = 2f / 255f
+        val mean0 = 0.485f
+        val mean1 = 0.456f
+        val mean2 = 0.406f
+        val invStd0 = 1f / 0.229f
+        val invStd1 = 1f / 0.224f
+        val invStd2 = 1f / 0.225f
+        val inv255 = 1f / 255f
         for (i in pixels.indices) {
             val c = pixels[i]
-            arr[i] = (c and 0xFF) * scale - 1f
-            arr[planeSize + i] = ((c shr 8) and 0xFF) * scale - 1f
-            arr[2 * planeSize + i] = ((c shr 16) and 0xFF) * scale - 1f
+            arr[i] = (((c shr 16) and 0xFF) * inv255 - mean0) * invStd0
+            arr[planeSize + i] = (((c shr 8) and 0xFF) * inv255 - mean1) * invStd1
+            arr[2 * planeSize + i] = ((c and 0xFF) * inv255 - mean2) * invStd2
         }
         return PreparedLine(index, box, targetW, arr)
     }
 
     private fun recognizeBatch(rec: OrtSession, batch: List<PreparedLine>): List<String> {
-        val targetH = 48
-        val maxW = ((batch.maxOf { it.targetW } + 7) / 8) * 8
+        val targetH = 64
+        val maxW = ((batch.maxOf { it.targetW } + 3) / 4) * 4
         val batchPlane = targetH * maxW
         val batchSampleSize = 3 * batchPlane
         val padded = FloatArray(batch.size * batchSampleSize)
@@ -321,7 +327,7 @@ class OnnxOcrEngine {
 
                 // PaddleOCR CTC: 0 = blank, 1..N = dictionary[idx - 1], N+1 = space.
                 for (b in batch.indices) {
-                    val validSteps = min(seqLen, ceil(batch[b].targetW / 8.0).toInt() + 2)
+                    val validSteps = min(seqLen, ceil(batch[b].targetW / 4.0).toInt() + 1)
                     val batchOffset = b * seqLen * numClasses
                     val sb = StringBuilder()
                     var prevIdx = -1
