@@ -40,8 +40,8 @@ class OnnxOcrEngine {
             "Missing ONNX model files in $modelDir"
         }
 
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-        val opts = OrtSession.SessionOptions().apply {
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+        val recOpts = OrtSession.SessionOptions().apply {
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             setIntraOpNumThreads(threads)
             setInterOpNumThreads(1)
@@ -51,9 +51,23 @@ class OnnxOcrEngine {
                 // Fall back to default CPU execution if XNNPACK is unavailable.
             }
         }
+        val detOpts = OrtSession.SessionOptions().apply {
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            setIntraOpNumThreads(threads)
+            setInterOpNumThreads(1)
+            try {
+                addNnapi()
+            } catch (_: Exception) {
+                try {
+                    addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
+                } catch (_: Exception) {
+                    // Fall back to default CPU execution.
+                }
+            }
+        }
 
-        detSession = env.createSession(detFile.absolutePath, opts)
-        recSession = env.createSession(recFile.absolutePath, opts)
+        detSession = env.createSession(detFile.absolutePath, detOpts)
+        recSession = env.createSession(recFile.absolutePath, recOpts)
         dictionary = dictFile.readLines(Charsets.UTF_8).filter { it.isNotEmpty() }
         loadedDir = modelDir
     }
@@ -91,7 +105,7 @@ class OnnxOcrEngine {
             // Sort by width so batched lines share similar lengths with minimal zero-padding.
             val decoded = arrayOfNulls<String>(prepared.size)
             val byWidth = prepared.sortedBy { it.targetW }
-            val batchSize = 8
+            val batchSize = 4
             for (start in byWidth.indices step batchSize) {
                 val batch = byWidth.subList(start, min(start + batchSize, byWidth.size))
                 val texts = recognizeBatch(rec, batch)
