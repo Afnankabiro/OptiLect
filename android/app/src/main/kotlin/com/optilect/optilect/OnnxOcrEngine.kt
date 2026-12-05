@@ -91,7 +91,21 @@ class OnnxOcrEngine {
             val prepared = ArrayList<PreparedLine>(lines.size)
 
             for ((idx, line) in lines.withIndex()) {
-                prepared.add(prepareDewarpedLine(idx, line, pagePixels, bmpW, bmpH))
+                if (line.isCurved) {
+                    prepared.add(prepareDewarpedLine(idx, line, pagePixels, bmpW, bmpH))
+                } else {
+                    val box = line.box
+                    val left = (box.left * bmpW).roundToInt().coerceIn(0, bmpW - 1)
+                    val top = (box.top * bmpH).roundToInt().coerceIn(0, bmpH - 1)
+                    val right = (box.right * bmpW).roundToInt().coerceIn(left + 1, bmpW)
+                    val bottom = (box.bottom * bmpH).roundToInt().coerceIn(top + 1, bmpH)
+                    val crop = Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
+                    try {
+                        prepared.add(prepareFlatLine(idx, box, crop))
+                    } finally {
+                        crop.recycle()
+                    }
+                }
             }
 
             // Sort by width so batched lines share similar lengths with minimal zero-padding.
@@ -130,6 +144,7 @@ class OnnxOcrEngine {
 
     private class DetectedLine(
         val box: RectF,
+        val isCurved: Boolean,
         val fitMinX: Float,
         val fitMaxX: Float,
         val outMinX: Float,
@@ -326,29 +341,41 @@ class OnnxOcrEngine {
                         }
                     }
                     heights.sort()
-                    val medianColH = heights[heights.size / 2].toFloat()
+                    val p90ColH = heights[((heights.size - 1) * 9) / 10].toFloat()
 
                     val fitMinX = minX / targetW.toFloat()
                     val fitMaxX = maxX / targetW.toFloat()
                     val coef = fitCurve(xs, ys, fitMinX, fitMaxX)
 
+                    // Measure vertical curve/tilt span in probMap pixels; only dewarp genuinely curved lines.
+                    var minFitY = Float.POSITIVE_INFINITY
+                    var maxFitY = Float.NEGATIVE_INFINITY
+                    for (s in 0..8) {
+                        val u = s / 8f
+                        val fy = (coef[0] * u * u + coef[1] * u + coef[2]) * targetH
+                        if (fy < minFitY) minFitY = fy
+                        if (fy > maxFitY) maxFitY = fy
+                    }
+                    val isCurved = (maxFitY - minFitY) >= 4.5f
+
                     // DBNet predicts shrunk text-center kernels (~0.4-0.5x height); unclip around
-                    // median per-column thickness so curved lines never grab neighboring lines.
+                    // 90th-percentile column thickness so ascenders/matras/kars are never clipped.
                     val padX = (bw * 0.04f + 6f) / targetW
                     val outMinX = (fitMinX - padX).coerceIn(0f, 1f)
                     val outMaxX = (fitMaxX + padX).coerceIn(outMinX + 1e-4f, 1f)
-                    val halfHNorm = ((medianColH * 1.15f + 4f) / targetH).coerceAtLeast(4f / targetH)
-                    val padY = (medianColH * 0.65f + 4f)
+                    val halfHNorm = ((p90ColH * 1.25f + 6f) / targetH).coerceAtLeast(5f / targetH)
+                    val boxPadY = ((if (isCurved) p90ColH else bh.toFloat()) * 0.65f + 5f)
 
                     val box = RectF(
                         outMinX,
-                        ((minY - padY) / targetH).coerceIn(0f, 1f),
+                        ((minY - boxPadY) / targetH).coerceIn(0f, 1f),
                         outMaxX,
-                        ((maxY + padY) / targetH).coerceIn(0f, 1f),
+                        ((maxY + boxPadY) / targetH).coerceIn(0f, 1f),
                     )
                     lines.add(
                         DetectedLine(
                             box = box,
+                            isCurved = isCurved,
                             fitMinX = fitMinX,
                             fitMaxX = fitMaxX,
                             outMinX = outMinX,
@@ -373,6 +400,34 @@ class OnnxOcrEngine {
         val targetW: Int,
         val channels: FloatArray,
     )
+
+    private fun prepareFlatLine(index: Int, box: RectF, lineBitmap: Bitmap): PreparedLine {
+        val targetH = 64
+        val targetW = (lineBitmap.width * targetH.toFloat() / max(1, lineBitmap.height))
+            .roundToInt()
+            .coerceIn(16, 1024)
+        val resized = Bitmap.createScaledBitmap(lineBitmap, targetW, targetH, true)
+        val pixels = IntArray(targetW * targetH)
+        resized.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
+        if (resized != lineBitmap) resized.recycle()
+
+        val planeSize = targetW * targetH
+        val arr = FloatArray(3 * planeSize)
+        val mean0 = 0.485f
+        val mean1 = 0.456f
+        val mean2 = 0.406f
+        val invStd0 = 1f / 0.229f
+        val invStd1 = 1f / 0.224f
+        val invStd2 = 1f / 0.225f
+        val inv255 = 1f / 255f
+        for (i in pixels.indices) {
+            val c = pixels[i]
+            arr[i] = (((c shr 16) and 0xFF) * inv255 - mean0) * invStd0
+            arr[planeSize + i] = (((c shr 8) and 0xFF) * inv255 - mean1) * invStd1
+            arr[2 * planeSize + i] = ((c and 0xFF) * inv255 - mean2) * invStd2
+        }
+        return PreparedLine(index, box, targetW, arr)
+    }
 
     private fun prepareDewarpedLine(
         index: Int,
