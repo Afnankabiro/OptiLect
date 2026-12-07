@@ -180,6 +180,17 @@ class OcrService {
           ((item['right'] as num?)?.toDouble() ?? 1).clamp(left, 1.0);
       final bottom =
           ((item['bottom'] as num?)?.toDouble() ?? 1).clamp(top, 1.0);
+      List<Offset>? polygon;
+      final rawPoly = item['polygon'];
+      if (rawPoly is List && rawPoly.length >= 6 && rawPoly.length.isEven) {
+        polygon = [
+          for (int p = 0; p < rawPoly.length; p += 2)
+            Offset(
+              ((rawPoly[p] as num).toDouble()).clamp(0.0, 1.0),
+              ((rawPoly[p + 1] as num).toDouble()).clamp(0.0, 1.0),
+            ),
+        ];
+      }
 
       lines.add(
         OcrLine(
@@ -192,6 +203,7 @@ class OcrService {
             width: right - left,
             height: bottom - top,
           ),
+          polygon: polygon,
         ),
       );
     }

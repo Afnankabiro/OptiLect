@@ -239,7 +239,10 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
               Image.file(File(displayImage), fit: BoxFit.fill),
               if (_activeOcrLine != null)
                 CustomPaint(
-                  painter: _LineHighlightPainter(box: _activeOcrLine!.box),
+                  painter: _LineHighlightPainter(
+                    box: _activeOcrLine!.box,
+                    polygon: _activeOcrLine!.polygon,
+                  ),
                 ),
             ],
           ),
@@ -371,12 +374,26 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 }
 
 class _LineHighlightPainter extends CustomPainter {
-  const _LineHighlightPainter({required this.box});
+  const _LineHighlightPainter({required this.box, this.polygon});
 
   final NormalizedRect box;
+  final List<Offset>? polygon;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = const Color(0x552196F3);
+    final poly = polygon;
+    if (poly != null && poly.length >= 3) {
+      final path = Path()
+        ..moveTo(poly.first.dx * size.width, poly.first.dy * size.height);
+      for (int i = 1; i < poly.length; i++) {
+        path.lineTo(poly[i].dx * size.width, poly[i].dy * size.height);
+      }
+      path.close();
+      canvas.drawPath(path, paint);
+      return;
+    }
+
     final rect = RRect.fromRectAndRadius(
       Rect.fromLTWH(
         box.left * size.width,
@@ -386,10 +403,7 @@ class _LineHighlightPainter extends CustomPainter {
       ).inflate(3),
       const Radius.circular(4),
     );
-    canvas.drawRRect(
-      rect,
-      Paint()..color = const Color(0x552196F3),
-    );
+    canvas.drawRRect(rect, paint);
   }
 
   @override
@@ -397,5 +411,6 @@ class _LineHighlightPainter extends CustomPainter {
       oldDelegate.box.left != box.left ||
       oldDelegate.box.top != box.top ||
       oldDelegate.box.width != box.width ||
-      oldDelegate.box.height != box.height;
+      oldDelegate.box.height != box.height ||
+      oldDelegate.polygon != polygon;
 }

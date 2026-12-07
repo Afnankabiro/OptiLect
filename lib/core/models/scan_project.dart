@@ -104,26 +104,41 @@ class OcrLine {
     required this.startOffset,
     required this.endOffset,
     required this.box,
+    this.polygon,
   });
 
   final String text;
   final int startOffset;
   final int endOffset;
   final NormalizedRect box;
+  final List<Offset>? polygon;
 
   Map<String, dynamic> toJson() => {
         'text': text,
         'startOffset': startOffset,
         'endOffset': endOffset,
         'box': box.toJson(),
+        if (polygon != null)
+          'polygon': polygon!.map((p) => {'x': p.dx, 'y': p.dy}).toList(),
       };
 
-  factory OcrLine.fromJson(Map<String, dynamic> json) => OcrLine(
-        text: json['text'] as String,
-        startOffset: json['startOffset'] as int,
-        endOffset: json['endOffset'] as int,
-        box: NormalizedRect.fromJson(json['box'] as Map<String, dynamic>),
-      );
+  factory OcrLine.fromJson(Map<String, dynamic> json) {
+    final rawPoly = json['polygon'] as List<dynamic>?;
+    return OcrLine(
+      text: json['text'] as String,
+      startOffset: json['startOffset'] as int,
+      endOffset: json['endOffset'] as int,
+      box: NormalizedRect.fromJson(json['box'] as Map<String, dynamic>),
+      polygon: rawPoly
+          ?.map(
+            (p) => Offset(
+              ((p as Map<String, dynamic>)['x'] as num).toDouble(),
+              (p['y'] as num).toDouble(),
+            ),
+          )
+          .toList(),
+    );
+  }
 }
 
 /// A single blackout brush stroke stored in normalized image coordinates (0.0 to 1.0).

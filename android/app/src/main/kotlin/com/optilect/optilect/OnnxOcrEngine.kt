@@ -124,16 +124,19 @@ class OnnxOcrEngine {
             for (i in lines.indices) {
                 val text = decoded[i].orEmpty()
                 if (text.isNotBlank()) {
-                    val box = lines[i].box
-                    results.add(
-                        mapOf(
-                            "text" to text,
-                            "left" to box.left.toDouble(),
-                            "top" to box.top.toDouble(),
-                            "right" to box.right.toDouble(),
-                            "bottom" to box.bottom.toDouble(),
-                        ),
+                    val line = lines[i]
+                    val box = line.box
+                    val entry = mutableMapOf<String, Any>(
+                        "text" to text,
+                        "left" to box.left.toDouble(),
+                        "top" to box.top.toDouble(),
+                        "right" to box.right.toDouble(),
+                        "bottom" to box.bottom.toDouble(),
                     )
+                    if (line.isCurved) {
+                        entry["polygon"] = buildCurvedPolygon(line)
+                    }
+                    results.add(entry)
                 }
             }
             return results
@@ -154,6 +157,30 @@ class OnnxOcrEngine {
         val c: Float,
         val halfHNorm: Float,
     )
+
+    private fun buildCurvedPolygon(line: DetectedLine, steps: Int = 10): List<Double> {
+        val poly = ArrayList<Double>((steps + 1) * 4)
+        val fitSpan = max(1e-5f, line.fitMaxX - line.fitMinX)
+        val outSpan = line.outMaxX - line.outMinX
+        val padH = line.halfHNorm
+        for (s in 0..steps) {
+            val t = s.toFloat() / steps
+            val x = (line.outMinX + t * outSpan).coerceIn(0f, 1f)
+            val u = (x - line.fitMinX) / fitSpan
+            val yc = line.a * u * u + line.b * u + line.c
+            poly.add(x.toDouble())
+            poly.add((yc - padH).coerceIn(0f, 1f).toDouble())
+        }
+        for (s in steps downTo 0) {
+            val t = s.toFloat() / steps
+            val x = (line.outMinX + t * outSpan).coerceIn(0f, 1f)
+            val u = (x - line.fitMinX) / fitSpan
+            val yc = line.a * u * u + line.b * u + line.c
+            poly.add(x.toDouble())
+            poly.add((yc + padH).coerceIn(0f, 1f).toDouble())
+        }
+        return poly
+    }
 
     private fun fitCurve(xs: List<Float>, ys: List<Float>, fitMinX: Float, fitMaxX: Float): FloatArray {
         val span = max(1e-5f, fitMaxX - fitMinX)
