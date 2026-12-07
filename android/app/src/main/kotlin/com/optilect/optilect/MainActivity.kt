@@ -1,5 +1,7 @@
 package com.optilect.optilect
 
+import android.app.Activity
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -10,10 +12,13 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.media.ExifInterface
+import android.net.Uri
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.math.hypot
 import kotlin.math.max
@@ -21,8 +26,13 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        private const val REQ_SAF_IMAGES = 9042
+    }
+
     private val executor = Executors.newSingleThreadExecutor()
     private val onnxEngine = OnnxOcrEngine()
+    private var pendingSafResult: MethodChannel.Result? = null
 
     override fun onDestroy() {
         onnxEngine.close()
@@ -88,6 +98,70 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.optilect/saf_picker",
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "pickImages") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            if (pendingSafResult != null) {
+                result.error("BUSY", "Picker already active", null)
+                return@setMethodCallHandler
+            }
+            pendingSafResult = result
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "image/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+            startActivityForResult(intent, REQ_SAF_IMAGES)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_SAF_IMAGES) return
+        val result = pendingSafResult ?: return
+        pendingSafResult = null
+
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            result.success(emptyList<String>())
+            return
+        }
+
+        val uris = mutableListOf<Uri>()
+        data.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i).uri?.let { uris.add(it) }
+            }
+        } ?: data.data?.let { uris.add(it) }
+
+        if (uris.isEmpty()) {
+            result.success(emptyList<String>())
+            return
+        }
+
+        executor.execute {
+            val paths = mutableListOf<String>()
+            for (uri in uris) {
+                try {
+                    val outFile = File(cacheDir, "saf_${UUID.randomUUID()}.jpg")
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                    }
+                    if (outFile.exists() && outFile.length() > 0) {
+                        paths.add(outFile.absolutePath)
+                    }
+                } catch (_: Exception) {
+                    // Skip unreadable URI.
+                }
+            }
+            runOnUiThread { result.success(paths) }
         }
     }
 

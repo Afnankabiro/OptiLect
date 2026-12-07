@@ -92,7 +92,7 @@ class OnnxOcrEngine {
 
             for ((idx, line) in lines.withIndex()) {
                 if (line.isCurved) {
-                    prepared.add(prepareDewarpedLine(idx, line, pagePixels, bmpW, bmpH))
+                    prepareDewarpedLine(idx, line, pagePixels, bmpW, bmpH)?.let { prepared.add(it) }
                 } else {
                     val box = line.box
                     val left = (box.left * bmpW).roundToInt().coerceIn(0, bmpW - 1)
@@ -101,15 +101,16 @@ class OnnxOcrEngine {
                     val bottom = (box.bottom * bmpH).roundToInt().coerceIn(top + 1, bmpH)
                     val crop = Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
                     try {
-                        prepared.add(prepareFlatLine(idx, box, crop))
+                        prepareFlatLine(idx, box, crop)?.let { prepared.add(it) }
                     } finally {
                         crop.recycle()
                     }
                 }
             }
+            if (prepared.isEmpty()) return emptyList()
 
             // Sort by width so batched lines share similar lengths with minimal zero-padding.
-            val decoded = arrayOfNulls<String>(prepared.size)
+            val decoded = arrayOfNulls<String>(lines.size)
             val byWidth = prepared.sortedBy { it.targetW }
             val batchSize = 4
             for (start in byWidth.indices step batchSize) {
@@ -386,8 +387,9 @@ class OnnxOcrEngine {
                     val isCurved = (maxFitY - minFitY) >= 4.5f
 
                     // DBNet predicts shrunk text-center kernels (~0.4-0.5x height); unclip around
-                    // 90th-percentile column thickness so ascenders/matras/kars are never clipped.
-                    val padX = (bw * 0.04f + 6f) / targetW
+                    // 90th-percentile column thickness so ascenders/matras/kars are never clipped,
+                    // while keeping horizontal padding tight so wide lines don't include empty/dark margins.
+                    val padX = ((p90ColH * 0.25f + 4f) / targetW).coerceAtMost(10f / targetW)
                     val outMinX = (fitMinX - padX).coerceIn(0f, 1f)
                     val outMaxX = (fitMaxX + padX).coerceIn(outMinX + 1e-4f, 1f)
                     val halfHNorm = ((p90ColH * 1.25f + 6f) / targetH).coerceAtLeast(5f / targetH)
@@ -428,7 +430,14 @@ class OnnxOcrEngine {
         val channels: FloatArray,
     )
 
-    private fun prepareFlatLine(index: Int, box: RectF, lineBitmap: Bitmap): PreparedLine {
+    private fun isBlackoutCrop(darkCount: Int, totalPixels: Int, lumaSum: Double): Boolean {
+        if (totalPixels <= 0) return true
+        val darkFraction = darkCount.toFloat() / totalPixels
+        val meanLuma = lumaSum / totalPixels
+        return darkFraction > 0.50f && meanLuma < 105.0
+    }
+
+    private fun prepareFlatLine(index: Int, box: RectF, lineBitmap: Bitmap): PreparedLine? {
         val targetH = 64
         val targetW = (lineBitmap.width * targetH.toFloat() / max(1, lineBitmap.height))
             .roundToInt()
@@ -447,12 +456,21 @@ class OnnxOcrEngine {
         val invStd1 = 1f / 0.224f
         val invStd2 = 1f / 0.225f
         val inv255 = 1f / 255f
+        var darkCount = 0
+        var lumaSum = 0.0
         for (i in pixels.indices) {
             val c = pixels[i]
-            arr[i] = (((c shr 16) and 0xFF) * inv255 - mean0) * invStd0
-            arr[planeSize + i] = (((c shr 8) and 0xFF) * inv255 - mean1) * invStd1
-            arr[2 * planeSize + i] = ((c and 0xFF) * inv255 - mean2) * invStd2
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            val luma = (r + g + b) / 3f
+            lumaSum += luma
+            if (luma < 65f) darkCount++
+            arr[i] = (r * inv255 - mean0) * invStd0
+            arr[planeSize + i] = (g * inv255 - mean1) * invStd1
+            arr[2 * planeSize + i] = (b * inv255 - mean2) * invStd2
         }
+        if (isBlackoutCrop(darkCount, planeSize, lumaSum)) return null
         return PreparedLine(index, box, targetW, arr)
     }
 
@@ -462,7 +480,7 @@ class OnnxOcrEngine {
         pagePixels: IntArray,
         bmpW: Int,
         bmpH: Int,
-    ): PreparedLine {
+    ): PreparedLine? {
         // Sample along the fitted curve y(u) = a*u^2 + b*u + c into a flat [3, 64, targetW]
         // RGB tensor normalized with ImageNet mean/std.
         val targetH = 64
@@ -485,6 +503,8 @@ class OnnxOcrEngine {
         val fitSpan = max(1e-5f, line.fitMaxX - line.fitMinX)
         val outSpan = line.outMaxX - line.outMinX
         val halfHPx = line.halfHNorm * (bmpH - 1)
+        var darkCount = 0
+        var lumaSum = 0.0
 
         for (ox in 0 until targetW) {
             val t = ox.toFloat() / max(1, targetW - 1)
@@ -520,12 +540,17 @@ class OnnxOcrEngine {
                 val b = (p00 and 0xFF) * w00 + (p10 and 0xFF) * w10 +
                     (p01 and 0xFF) * w01 + (p11 and 0xFF) * w11
 
+                val luma = (r + g + b) / 3f
+                lumaSum += luma
+                if (luma < 65f) darkCount++
+
                 val dstIdx = oy * targetW + ox
                 arr[dstIdx] = (r * inv255 - mean0) * invStd0
                 arr[planeSize + dstIdx] = (g * inv255 - mean1) * invStd1
                 arr[2 * planeSize + dstIdx] = (b * inv255 - mean2) * invStd2
             }
         }
+        if (isBlackoutCrop(darkCount, planeSize, lumaSum)) return null
         return PreparedLine(index, line.box, targetW, arr)
     }
 

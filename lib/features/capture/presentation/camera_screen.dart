@@ -275,10 +275,26 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
                 child: Padding(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  child: Stack(
+                    alignment: Alignment.center,
                     children: [
-                      _ThumbnailCounter(photos: _capturedPhotos),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: GestureDetector(
+                          onTap: _saving
+                              ? null
+                              : () {
+                                  if (_capturedPhotos.isNotEmpty) {
+                                    _finishSession();
+                                  } else if (widget.existingScanId != null) {
+                                    context.go(
+                                      '/editor/${widget.existingScanId}',
+                                    );
+                                  }
+                                },
+                          child: _ThumbnailCounter(photos: _capturedPhotos),
+                        ),
+                      ),
                       FloatingActionButton(
                         onPressed:
                             (_initializing || _error != null || _capturing)
@@ -293,20 +309,24 @@ class _CameraScreenState extends ConsumerState<CameraScreen>
                               )
                             : const Icon(Icons.camera_alt),
                       ),
-                      Row(
-                        children: [
-                          _OverlayIconButton(
-                            icon: _flashMode == FlashMode.off
-                                ? Icons.flash_off
-                                : Icons.flash_on,
-                            onPressed: _toggleFlash,
-                          ),
-                          const SizedBox(width: 8),
-                          _OverlayIconButton(
-                            icon: Icons.settings,
-                            onPressed: () => context.push('/settings'),
-                          ),
-                        ],
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _OverlayIconButton(
+                              icon: _flashMode == FlashMode.off
+                                  ? Icons.flash_off
+                                  : Icons.flash_on,
+                              onPressed: _toggleFlash,
+                            ),
+                            const SizedBox(width: 8),
+                            _OverlayIconButton(
+                              icon: Icons.settings,
+                              onPressed: () => context.push('/settings'),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
