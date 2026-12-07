@@ -10,6 +10,32 @@ import '../../../core/services/preferences_service.dart';
 import '../../../core/services/scan_storage_service.dart';
 import '../../../core/services/tts_service.dart';
 
+/// Replaces soft line-wrap newlines with spaces (1:1 character length) so Android
+/// TTS flows naturally across wrapped lines while preserving sentence pauses and
+/// keeping character offsets aligned with [OcrLine] ranges.
+String prepareSpeechText(String text) {
+  if (!text.contains('\n')) return text;
+  final units = text.codeUnits.toList();
+  for (var i = 0; i < units.length; i++) {
+    if (units[i] != 0x0A) continue;
+    var prev = i - 1;
+    while (prev >= 0 && units[prev] == 0x20) {
+      prev--;
+    }
+    final isSentenceEnd = prev >= 0 &&
+        (units[prev] == 0x2E /* . */ ||
+            units[prev] == 0x21 /* ! */ ||
+            units[prev] == 0x3F /* ? */ ||
+            units[prev] == 0x3A /* : */ ||
+            units[prev] == 0x3B /* ; */ ||
+            units[prev] == 0x0964 /* । */);
+    if (!isSentenceEnd) {
+      units[i] = 0x20;
+    }
+  }
+  return String.fromCharCodes(units);
+}
+
 /// Finds the sentence/line range in [text] containing [offset] for TTS highlight.
 /// Supports English (`.`, `!`, `?`), Bangla Dari (`।`), and newlines.
 TextRange? findActiveLineRange(String text, int offset) {
@@ -183,8 +209,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       return;
     }
     final startOffset = _selectedStartOffset.clamp(0, text.length);
-    final speakText =
+    final rawSpeak =
         startOffset < text.length ? text.substring(startOffset) : text;
+    final speakText = prepareSpeechText(rawSpeak);
     _speechBaseOffset = startOffset < text.length ? startOffset : 0;
     final ttsLang = ocrLanguage.startsWith('ben') ? 'bn-BD' : 'en-US';
     setState(() => _isPlaying = true);

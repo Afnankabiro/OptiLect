@@ -6,8 +6,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
@@ -286,31 +284,117 @@ class MainActivity : FlutterActivity() {
         )
         warp.setPolyToPoly(src, 0, dst, 0, 4)
 
-        // Grayscale + contrast boost in one native pass.
-        val grayMatrix = ColorMatrix().apply { setSaturation(0f) }
-        val contrast = 1.2f
-        val translate = (-0.5f * contrast + 0.5f) * 255f
-        val contrastMatrix = ColorMatrix(
-            floatArrayOf(
-                contrast, 0f, 0f, 0f, translate,
-                0f, contrast, 0f, 0f, translate,
-                0f, 0f, contrast, 0f, translate,
-                0f, 0f, 0f, 1f, 0f,
-            ),
-        )
-        grayMatrix.postConcat(contrastMatrix)
-
-        val outPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(grayMatrix)
-        }
+        val outPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
         outCanvas.drawBitmap(bitmap, warp, outPaint)
         bitmap.recycle()
+
+        // 3. CamScanner-style Magic Grayscale: illumination normalization + contrast stretch.
+        applyMagicGrayscaleEnhance(outBitmap)
 
         FileOutputStream(outputPath).use { out ->
             outBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
         }
         outBitmap.recycle()
+    }
+
+    private fun applyMagicGrayscaleEnhance(bitmap: Bitmap) {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return
+
+        val bgBitmap = estimatePaperLumaBackground(bitmap)
+        val n = w * h
+        val pixels = IntArray(n)
+        val bgPixels = IntArray(n)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        bgBitmap.getPixels(bgPixels, 0, w, 0, 0, w, h)
+        bgBitmap.recycle()
+
+        // Normalize luminance against local paper illumination, snap near-white paper to 255,
+        // and boost ink contrast in crisp grayscale.
+        val low = 24f
+        val span = 206f // [24..230] -> [0..255]
+        for (i in 0 until n) {
+            val c = pixels[i]
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            val luma = (30 * r + 59 * g + 11 * b) / 100f
+            val bgLuma = max(40, bgPixels[i] and 0xFF).toFloat()
+
+            val v = (((luma * 255f / bgLuma) - low) * (255f / span))
+                .roundToInt()
+                .coerceIn(0, 255)
+            pixels[i] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+        }
+        bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
+    }
+
+    private fun estimatePaperLumaBackground(src: Bitmap): Bitmap {
+        val w = src.width
+        val h = src.height
+        val scale = 120f / max(w, h).toFloat()
+        val sw = max(8, (w * scale).roundToInt())
+        val sh = max(8, (h * scale).roundToInt())
+
+        val small = Bitmap.createScaledBitmap(src, sw, sh, true)
+        val raw = IntArray(sw * sh)
+        small.getPixels(raw, 0, sw, 0, 0, sw, sh)
+        val luma = IntArray(sw * sh) { idx ->
+            val p = raw[idx]
+            val r = (p shr 16) and 0xFF
+            val g = (p shr 8) and 0xFF
+            val b = p and 0xFF
+            (30 * r + 59 * g + 11 * b) / 100
+        }
+
+        // 5x5 morphological max filter removes text strokes, leaving local paper illumination.
+        val dilated = IntArray(sw * sh)
+        for (y in 0 until sh) {
+            val y0 = max(0, y - 2)
+            val y1 = min(sh - 1, y + 2)
+            for (x in 0 until sw) {
+                val x0 = max(0, x - 2)
+                val x1 = min(sw - 1, x + 2)
+                var maxL = 0
+                for (yy in y0..y1) {
+                    val row = yy * sw
+                    for (xx in x0..x1) {
+                        val v = luma[row + xx]
+                        if (v > maxL) maxL = v
+                    }
+                }
+                dilated[y * sw + x] = maxL
+            }
+        }
+
+        // 5x5 box blur smooths local paper illumination before bilinear upsampling.
+        val smoothed = IntArray(sw * sh)
+        for (y in 0 until sh) {
+            val y0 = max(0, y - 2)
+            val y1 = min(sh - 1, y + 2)
+            for (x in 0 until sw) {
+                val x0 = max(0, x - 2)
+                val x1 = min(sw - 1, x + 2)
+                var sumL = 0
+                var cnt = 0
+                for (yy in y0..y1) {
+                    val row = yy * sw
+                    for (xx in x0..x1) {
+                        sumL += dilated[row + xx]
+                        cnt++
+                    }
+                }
+                val v = sumL / cnt
+                smoothed[y * sw + x] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+            }
+        }
+
+        small.setPixels(smoothed, 0, sw, 0, 0, sw, sh)
+        val upsampled = Bitmap.createScaledBitmap(small, w, h, true)
+        if (upsampled != small) small.recycle()
+        return upsampled
     }
 
     private fun applyExifOrientation(path: String, bitmap: Bitmap): Bitmap {
