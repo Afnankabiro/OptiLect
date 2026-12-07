@@ -522,7 +522,13 @@ class _LineHighlightPainter extends CustomPainter {
   final List<OcrLine> allLines;
   final OcrLine? activeLine;
 
-  void _drawLine(Canvas canvas, Size size, OcrLine line, Paint paint) {
+  void _drawLine(
+    Canvas canvas,
+    Size size,
+    OcrLine line,
+    Paint fillPaint, [
+    Paint? strokePaint,
+  ]) {
     final poly = line.polygon;
     if (poly != null && poly.length >= 3) {
       final path = Path()
@@ -531,7 +537,10 @@ class _LineHighlightPainter extends CustomPainter {
         path.lineTo(poly[i].dx * size.width, poly[i].dy * size.height);
       }
       path.close();
-      canvas.drawPath(path, paint);
+      canvas.drawPath(path, fillPaint);
+      if (strokePaint != null) {
+        canvas.drawPath(path, strokePaint);
+      }
       return;
     }
 
@@ -545,15 +554,22 @@ class _LineHighlightPainter extends CustomPainter {
       ).inflate(2),
       const Radius.circular(4),
     );
-    canvas.drawRRect(rect, paint);
+    canvas.drawRRect(rect, fillPaint);
+    if (strokePaint != null) {
+      canvas.drawRRect(rect, strokePaint);
+    }
   }
 
   @override
   void paint(Canvas canvas, Size size) {
-    final basePaint = Paint()..color = const Color(0x55FFFFFF);
+    final baseFill = Paint()..color = const Color(0x18000000);
+    final baseStroke = Paint()
+      ..color = const Color(0x45000000)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.8;
     for (final line in allLines) {
       if (line == activeLine) continue;
-      _drawLine(canvas, size, line, basePaint);
+      _drawLine(canvas, size, line, baseFill, baseStroke);
     }
 
     final active = activeLine;
@@ -562,7 +578,11 @@ class _LineHighlightPainter extends CustomPainter {
         canvas,
         size,
         active,
-        Paint()..color = const Color(0x662196F3),
+        Paint()..color = const Color(0x552196F3),
+        Paint()
+          ..color = const Color(0x991976D2)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.0,
       );
     }
   }
