@@ -42,6 +42,21 @@ TextRange? findActiveLineRange(String text, int offset) {
   return TextRange(start: start, end: end.clamp(start, text.length));
 }
 
+/// Finds the word range in [text] containing [offset].
+TextRange? findWordRange(String text, int offset) {
+  if (text.isEmpty || offset < 0 || offset >= text.length) return null;
+  if (text[offset].trim().isEmpty) return null;
+  var start = offset;
+  while (start > 0 && text[start - 1].trim().isNotEmpty) {
+    start--;
+  }
+  var end = offset + 1;
+  while (end < text.length && text[end].trim().isNotEmpty) {
+    end++;
+  }
+  return TextRange(start: start, end: end);
+}
+
 /// Finds the [OcrLine] matching the current TTS character [offset].
 OcrLine? findActiveOcrLine(List<OcrLine> lines, int offset) {
   for (final line in lines) {
@@ -68,6 +83,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   bool _textOnly = false;
   bool _isPlaying = false;
   double _speed = 1.0;
+  int _selectedStartOffset = 0;
+  int _speechBaseOffset = 0;
   TextRange? _activeRange;
   OcrLine? _activeOcrLine;
   Size? _currentImageSize;
@@ -83,8 +100,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       final project = _project;
       if (!mounted || project == null || project.pages.isEmpty) return;
       final page = project.pages[_currentIndex];
-      final range = findActiveLineRange(page.recognizedText, start);
-      final ocrLine = findActiveOcrLine(page.ocrLines, start);
+      final absStart = _speechBaseOffset + start;
+      final range = findActiveLineRange(page.recognizedText, absStart);
+      final ocrLine = findActiveOcrLine(page.ocrLines, absStart);
       if (range != _activeRange || ocrLine != _activeOcrLine) {
         setState(() {
           _activeRange = range;
@@ -96,6 +114,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       if (mounted) {
         setState(() {
           _isPlaying = false;
+          _selectedStartOffset = 0;
+          _speechBaseOffset = 0;
           _activeRange = null;
           _activeOcrLine = null;
         });
@@ -162,9 +182,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       }
       return;
     }
+    final startOffset = _selectedStartOffset.clamp(0, text.length);
+    final speakText =
+        startOffset < text.length ? text.substring(startOffset) : text;
+    _speechBaseOffset = startOffset < text.length ? startOffset : 0;
     final ttsLang = ocrLanguage.startsWith('ben') ? 'bn-BD' : 'en-US';
     setState(() => _isPlaying = true);
-    await tts.speak(text, language: ttsLang);
+    await tts.speak(speakText, language: ttsLang);
   }
 
   Future<void> _stopAudio() async {
@@ -172,6 +196,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     if (mounted) {
       setState(() {
         _isPlaying = false;
+        _selectedStartOffset = 0;
+        _speechBaseOffset = 0;
         _activeRange = null;
         _activeOcrLine = null;
       });
@@ -183,6 +209,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     _stopAudio();
     setState(() {
       _currentIndex = index;
+      _selectedStartOffset = 0;
+      _speechBaseOffset = 0;
       _activeRange = null;
       _activeOcrLine = null;
       _currentImageSize = null;
@@ -190,37 +218,112 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
     _resolveCurrentImageSize();
   }
 
-  Widget _buildHighlightedText(BuildContext context, String text) {
+  Future<void> _selectWordAtOffset(ScanPage page, int offset) async {
+    final wordRange = findWordRange(page.recognizedText, offset);
+    if (wordRange == null) return;
+    if (_isPlaying) {
+      await ref.read(ttsServiceProvider).stop();
+    }
+    if (!mounted) return;
+    setState(() {
+      _isPlaying = false;
+      _selectedStartOffset = wordRange.start;
+      _speechBaseOffset = wordRange.start;
+      _activeRange = wordRange;
+      _activeOcrLine = findActiveOcrLine(page.ocrLines, wordRange.start);
+    });
+  }
+
+  Future<void> _handleImageTap(
+    TapUpDetails details,
+    Size renderSize,
+    ScanPage page,
+  ) async {
+    if (page.ocrLines.isEmpty ||
+        renderSize.width <= 0 ||
+        renderSize.height <= 0) {
+      return;
+    }
+    final nx = (details.localPosition.dx / renderSize.width).clamp(0.0, 1.0);
+    final ny = (details.localPosition.dy / renderSize.height).clamp(0.0, 1.0);
+
+    OcrLine? hit;
+    for (final line in page.ocrLines) {
+      final b = line.box;
+      if (nx >= b.left &&
+          nx <= b.left + b.width &&
+          ny >= b.top &&
+          ny <= b.top + b.height) {
+        hit = line;
+        break;
+      }
+    }
+    if (hit == null) return;
+
+    final lineText = hit.text;
+    if (lineText.isEmpty) return;
+    final frac = hit.box.width > 0
+        ? ((nx - hit.box.left) / hit.box.width).clamp(0.0, 1.0)
+        : 0.0;
+
+    final matches = RegExp(r'\S+').allMatches(lineText).toList();
+    var localStart = 0;
+    if (matches.isNotEmpty) {
+      var bestDist = double.infinity;
+      for (final m in matches) {
+        final midFrac = ((m.start + m.end) * 0.5) / lineText.length;
+        final dist = (midFrac - frac).abs();
+        if (dist < bestDist) {
+          bestDist = dist;
+          localStart = m.start;
+        }
+      }
+    }
+    await _selectWordAtOffset(page, hit.startOffset + localStart);
+  }
+
+  Widget _buildHighlightedText(BuildContext context, ScanPage page) {
+    final text = page.recognizedText;
     final baseStyle = Theme.of(context).textTheme.bodyLarge?.copyWith(
           height: 1.6,
         );
     final range = _activeRange;
-    if (range == null ||
-        range.start < 0 ||
-        range.end > text.length ||
-        range.start >= range.end) {
-      return SelectableText(text, style: baseStyle);
-    }
+    final hasRange = range != null &&
+        range.start >= 0 &&
+        range.end <= text.length &&
+        range.start < range.end;
 
     return SelectableText.rich(
       TextSpan(
         style: baseStyle,
-        children: [
-          if (range.start > 0) TextSpan(text: text.substring(0, range.start)),
-          TextSpan(
-            text: text.substring(range.start, range.end),
-            style: TextStyle(
-              backgroundColor: Colors.blue.withValues(alpha: 0.3),
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          if (range.end < text.length) TextSpan(text: text.substring(range.end)),
-        ],
+        children: hasRange
+            ? [
+                if (range.start > 0)
+                  TextSpan(text: text.substring(0, range.start)),
+                TextSpan(
+                  text: text.substring(range.start, range.end),
+                  style: TextStyle(
+                    backgroundColor: Colors.blue.withValues(alpha: 0.3),
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                if (range.end < text.length)
+                  TextSpan(text: text.substring(range.end)),
+              ]
+            : [TextSpan(text: text)],
       ),
+      onSelectionChanged: (selection, cause) {
+        if (cause == SelectionChangedCause.tap &&
+            selection.isCollapsed &&
+            selection.baseOffset >= 0 &&
+            selection.baseOffset < text.length) {
+          _selectWordAtOffset(page, selection.baseOffset);
+        }
+      },
     );
   }
 
-  Widget _buildImageWithHighlight(String displayImage) {
+  Widget _buildImageWithHighlight(String displayImage, ScanPage page) {
     if (!File(displayImage).existsSync()) {
       return const Center(child: Icon(Icons.image_not_supported, size: 48));
     }
@@ -233,18 +336,28 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       child: Center(
         child: AspectRatio(
           aspectRatio: imgSize.width / imgSize.height,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Image.file(File(displayImage), fit: BoxFit.fill),
-              if (_activeOcrLine != null)
-                CustomPaint(
-                  painter: _LineHighlightPainter(
-                    box: _activeOcrLine!.box,
-                    polygon: _activeOcrLine!.polygon,
-                  ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final renderSize = constraints.biggest;
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapUp: (details) =>
+                    _handleImageTap(details, renderSize, page),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Image.file(File(displayImage), fit: BoxFit.fill),
+                    if (page.ocrLines.isNotEmpty || _activeOcrLine != null)
+                      CustomPaint(
+                        painter: _LineHighlightPainter(
+                          allLines: page.ocrLines,
+                          activeLine: _activeOcrLine,
+                        ),
+                      ),
+                  ],
                 ),
-            ],
+              );
+            },
           ),
         ),
       ),
@@ -301,9 +414,9 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                             'No text recognized on this page.',
                             style: Theme.of(context).textTheme.bodyLarge,
                           )
-                        : _buildHighlightedText(context, page.recognizedText),
+                        : _buildHighlightedText(context, page),
                   )
-                : _buildImageWithHighlight(displayImage),
+                : _buildImageWithHighlight(displayImage, page),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
@@ -374,15 +487,16 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
 }
 
 class _LineHighlightPainter extends CustomPainter {
-  const _LineHighlightPainter({required this.box, this.polygon});
+  const _LineHighlightPainter({
+    required this.allLines,
+    this.activeLine,
+  });
 
-  final NormalizedRect box;
-  final List<Offset>? polygon;
+  final List<OcrLine> allLines;
+  final OcrLine? activeLine;
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()..color = const Color(0x552196F3);
-    final poly = polygon;
+  void _drawLine(Canvas canvas, Size size, OcrLine line, Paint paint) {
+    final poly = line.polygon;
     if (poly != null && poly.length >= 3) {
       final path = Path()
         ..moveTo(poly.first.dx * size.width, poly.first.dy * size.height);
@@ -394,23 +508,40 @@ class _LineHighlightPainter extends CustomPainter {
       return;
     }
 
+    final box = line.box;
     final rect = RRect.fromRectAndRadius(
       Rect.fromLTWH(
         box.left * size.width,
         box.top * size.height,
         box.width * size.width,
         box.height * size.height,
-      ).inflate(3),
+      ).inflate(2),
       const Radius.circular(4),
     );
     canvas.drawRRect(rect, paint);
   }
 
   @override
+  void paint(Canvas canvas, Size size) {
+    final basePaint = Paint()..color = const Color(0x55FFFFFF);
+    for (final line in allLines) {
+      if (line == activeLine) continue;
+      _drawLine(canvas, size, line, basePaint);
+    }
+
+    final active = activeLine;
+    if (active != null) {
+      _drawLine(
+        canvas,
+        size,
+        active,
+        Paint()..color = const Color(0x662196F3),
+      );
+    }
+  }
+
+  @override
   bool shouldRepaint(covariant _LineHighlightPainter oldDelegate) =>
-      oldDelegate.box.left != box.left ||
-      oldDelegate.box.top != box.top ||
-      oldDelegate.box.width != box.width ||
-      oldDelegate.box.height != box.height ||
-      oldDelegate.polygon != polygon;
+      oldDelegate.allLines != allLines ||
+      oldDelegate.activeLine != activeLine;
 }
