@@ -7,6 +7,8 @@
 An offline-first, open-source (**GPLv3**) Android app built with Flutter that captures multi-page documents from your camera, lets you crop and black out unwanted regions, recognizes text locally using Tesseract OCR (including **Bangla** and **English**), and reads it aloud using Android's system Text-to-Speech (TTS) engine.
 
 ---
+## Download
+Go to [Releases](https://github.com/Afnankabiro/OptiLect/releases) to download the latest version of the app
 
 ## Features
 
