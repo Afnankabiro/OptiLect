@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -9,6 +10,7 @@ import '../../../core/models/scan_project.dart';
 import '../../../core/services/preferences_service.dart';
 import '../../../core/services/scan_storage_service.dart';
 import '../../../core/services/tts_service.dart';
+import '../data/document_exporter.dart';
 
 /// Replaces soft line-wrap newlines with spaces (1:1 character length) so Android
 /// TTS flows naturally across wrapped lines while preserving sentence pauses and
@@ -199,7 +201,8 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
       if (mounted) setState(() => _isPlaying = false);
       return;
     }
-    final text = page.recognizedText.trim();
+    final skipNoise = ref.read(preferencesServiceProvider).skipLayoutNoise;
+    final text = DocumentExporter.pageSpeechText(page, skipNoise: skipNoise);
     if (text.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -213,9 +216,31 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         startOffset < text.length ? text.substring(startOffset) : text;
     final speakText = prepareSpeechText(rawSpeak);
     _speechBaseOffset = startOffset < text.length ? startOffset : 0;
-    final ttsLang = ocrLanguage.startsWith('ben') ? 'bn-BD' : 'en-US';
+    final ttsLang = TtsService.localeForOcrLanguage(ocrLanguage);
     setState(() => _isPlaying = true);
     await tts.speak(speakText, language: ttsLang);
+  }
+
+  Future<void> _exportDocument(
+    ScanProject project,
+    DocumentExportFormat format,
+  ) async {
+    final skipNoise = ref.read(preferencesServiceProvider).skipLayoutNoise;
+    final content = DocumentExporter.export(
+      project,
+      format,
+      skipNoise: skipNoise,
+    );
+    await Clipboard.setData(ClipboardData(text: content));
+    if (!mounted) return;
+    final label = switch (format) {
+      DocumentExportFormat.markdown => 'Markdown',
+      DocumentExportFormat.html => 'HTML',
+      DocumentExportFormat.plainText => 'Plain Text',
+    };
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Copied $label export to clipboard.')),
+    );
   }
 
   Future<void> _stopAudio() async {
@@ -421,6 +446,25 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
         ),
         title: Text('${_currentIndex + 1}/${project.pages.length}'),
         actions: [
+          PopupMenuButton<DocumentExportFormat>(
+            icon: const Icon(Icons.ios_share),
+            tooltip: 'Export document',
+            onSelected: (fmt) => _exportDocument(project, fmt),
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: DocumentExportFormat.markdown,
+                child: Text('Copy as Markdown'),
+              ),
+              PopupMenuItem(
+                value: DocumentExportFormat.html,
+                child: Text('Copy as HTML'),
+              ),
+              PopupMenuItem(
+                value: DocumentExportFormat.plainText,
+                child: Text('Copy as Plain Text'),
+              ),
+            ],
+          ),
           TextButton(
             onPressed: () {
               _stopAudio();

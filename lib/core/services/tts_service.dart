@@ -39,6 +39,24 @@ class TtsService {
   TtsPlaybackState get state => _state;
   double get speed => _speed;
 
+  static const _ocrToTtsLocale = <String, String>{
+    'ben': 'bn-BD',
+    'eng': 'en-US',
+    'hin': 'hi-IN',
+    'ara': 'ar-SA',
+    'urd': 'ur-PK',
+    'tam': 'ta-IN',
+    'fra': 'fr-FR',
+    'spa': 'es-ES',
+    'deu': 'de-DE',
+  };
+
+  /// Maps an OCR language code (e.g. `'hin'`, `'ben+eng'`) to a BCP-47 TTS locale.
+  static String localeForOcrLanguage(String ocrLang) {
+    final primary = ocrLang.split('+').first.trim();
+    return _ocrToTtsLocale[primary] ?? 'en-US';
+  }
+
   /// Sets playback speed in 0.25x steps clamped to [0.5, 2.0].
   Future<double> setSpeed(double nextSpeed) async {
     final stepped = (nextSpeed * 4).round() / 4.0;

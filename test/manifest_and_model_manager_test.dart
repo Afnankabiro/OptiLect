@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:optilect/features/ocr/data/ocr_model_manager.dart';
@@ -161,6 +162,52 @@ void main() {
     } finally {
       await modelsDir.delete(recursive: true);
       await legacyDir.delete(recursive: true);
+    }
+  });
+
+  test('OcrModelManager downloads and extracts a zip pack', () async {
+    final modelsDir = await Directory.systemTemp.createTemp('optilect_zip_');
+    final archive = Archive()
+      ..addFile(ArchiveFile('det.onnx', 3, [1, 2, 3]))
+      ..addFile(ArchiveFile('rec.onnx', 3, [4, 5, 6]))
+      ..addFile(ArchiveFile('dict.txt', 3, [97, 10, 98]));
+    final zipBytes = ZipEncoder().encode(archive);
+
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((req) async {
+      if (req.uri.path == '/ppocrv5_devanagari.zip') {
+        req.response.statusCode = HttpStatus.ok;
+        req.response.contentLength = zipBytes.length;
+        req.response.add(zipBytes);
+      } else {
+        req.response.statusCode = HttpStatus.notFound;
+      }
+      await req.response.close();
+    });
+
+    try {
+      final manager = OcrModelManager(modelsDirProvider: () async => modelsDir);
+      final entry = OcrPackCatalogEntry(
+        manifest: const OcrPackManifest(
+          id: 'ppocrv5_devanagari',
+          name: 'Devanagari',
+          version: '5.0.0',
+          languages: ['hin'],
+          detFile: 'det.onnx',
+          recFile: 'rec.onnx',
+          dictFile: 'dict.txt',
+        ),
+        baseUrl: 'http://127.0.0.1:${server.port}',
+        zipUrl: 'http://127.0.0.1:${server.port}/ppocrv5_devanagari.zip',
+      );
+
+      await manager.downloadPack(entry);
+      expect(await manager.isPackReady('ppocrv5_devanagari'), isTrue);
+      final resolved = await manager.resolveOnnxPackDir('hin');
+      expect(resolved, endsWith('/ppocrv5_devanagari'));
+    } finally {
+      await server.close(force: true);
+      await modelsDir.delete(recursive: true);
     }
   });
 }

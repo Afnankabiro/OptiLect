@@ -103,6 +103,23 @@ class MainActivity : FlutterActivity() {
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
+            "com.optilect/app_info",
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "getAppInfo") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            result.success(
+                mapOf(
+                    "versionName" to BuildConfig.VERSION_NAME,
+                    "gitCommit" to BuildConfig.GIT_COMMIT,
+                    "isRelease" to !BuildConfig.DEBUG,
+                ),
+            )
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
             "com.optilect/saf_picker",
         ).setMethodCallHandler { call, result ->
             val (mimeType, requestCode) = when (call.method) {

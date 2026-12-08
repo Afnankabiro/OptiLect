@@ -163,16 +163,18 @@ class OcrPackManifest {
   String toPrettyJson() => const JsonEncoder.withIndent('  ').convert(toJson());
 }
 
-/// Catalog entry pairing an [OcrPackManifest] with its download base URL.
+/// Catalog entry pairing an [OcrPackManifest] with its download base URL or zip URL.
 class OcrPackCatalogEntry {
   const OcrPackCatalogEntry({
     required this.manifest,
     required this.baseUrl,
+    this.zipUrl,
     this.description = '',
   });
 
   final OcrPackManifest manifest;
   final String baseUrl;
+  final String? zipUrl;
   final String description;
 }
 

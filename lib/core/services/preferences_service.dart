@@ -15,6 +15,7 @@ class PreferencesService {
   static const _useOnnxGpuKey = 'use_onnx_gpu_ocr';
   static const _ttsSpeedKey = 'tts_speed';
   static const _localeCodeKey = 'locale_code';
+  static const _skipLayoutNoiseKey = 'skip_layout_noise';
 
   String get ocrLanguage => _prefs.getString(_ocrLanguageKey) ?? 'ben+eng';
   Future<void> setOcrLanguage(String lang) =>
@@ -36,4 +37,8 @@ class PreferencesService {
   Future<void> setLocaleCode(String? code) => code == null
       ? _prefs.remove(_localeCodeKey)
       : _prefs.setString(_localeCodeKey, code);
+
+  bool get skipLayoutNoise => _prefs.getBool(_skipLayoutNoiseKey) ?? true;
+  Future<void> setSkipLayoutNoise(bool value) =>
+      _prefs.setBool(_skipLayoutNoiseKey, value);
 }

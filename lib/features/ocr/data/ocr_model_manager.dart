@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -26,9 +27,12 @@ class OcrModelManager {
       'https://github.com/tesseract-ocr/tessdata_best/raw/main';
   static const defaultOnnxBaseUrl =
       'https://github.com/Afnankabiro/OptiLect/releases/download/onnx-models-v2';
+  static const defaultV3ReleaseUrl =
+      'https://github.com/Afnankabiro/OptiLect/releases/download/onnx-packs-v3';
   static const onnxModelFiles = ['det.onnx', 'rec.onnx', 'bn_dict.txt'];
 
   static const defaultBanglaPackId = 'ben_eng_v2';
+  static const v3BanglaPackId = 'ben_eng_v3';
 
   static const defaultBanglaManifest = OcrPackManifest(
     id: defaultBanglaPackId,
@@ -53,11 +57,126 @@ class OcrModelManager {
     ),
   );
 
+  static const v3BanglaManifest = OcrPackManifest(
+    id: v3BanglaPackId,
+    name: 'Bangla + English + STEM (v3 BanglaSVTR)',
+    version: '3.0.0',
+    languages: ['ben', 'eng'],
+    detFile: 'det.onnx',
+    recFile: 'rec.onnx',
+    dictFile: 'bn_dict.txt',
+    docOriFile: 'doc_ori.onnx',
+    textlineOriFile: 'textline_ori.onnx',
+    recConfig: RecPreprocessConfig(
+      inputHeight: 48,
+      maxWidth: 1024,
+      mean: [0.485, 0.456, 0.406],
+      std: [0.229, 0.224, 0.225],
+      spaceAtEnd: true,
+      useBanglaCleanup: true,
+    ),
+    detConfig: DetPreprocessConfig(
+      maxSide: 1280,
+      mean: [0.485, 0.456, 0.406],
+      std: [0.229, 0.224, 0.225],
+    ),
+  );
+
   static const List<OcrPackCatalogEntry> builtInCatalog = [
+    OcrPackCatalogEntry(
+      manifest: v3BanglaManifest,
+      baseUrl: defaultV3ReleaseUrl,
+      zipUrl: '$defaultV3ReleaseUrl/ben_eng_v3.zip',
+      description: 'BanglaSVTR v3 + auto-orientation ONNX pack for Bangla, English & STEM.',
+    ),
     OcrPackCatalogEntry(
       manifest: defaultBanglaManifest,
       baseUrl: defaultOnnxBaseUrl,
-      description: 'Custom DBNet + BanglaCRNN-v2 ONNX pack for Bangla, English & STEM.',
+      description: 'Legacy DBNet + BanglaCRNN-v2 ONNX pack for Bangla, English & STEM.',
+    ),
+    OcrPackCatalogEntry(
+      manifest: OcrPackManifest(
+        id: 'ppocrv5_latin',
+        name: 'Latin Languages (PP-OCRv5 Mobile)',
+        version: '5.0.0',
+        languages: ['eng', 'fra', 'spa', 'deu'],
+        detFile: 'det.onnx',
+        recFile: 'rec.onnx',
+        dictFile: 'dict.txt',
+        docOriFile: 'doc_ori.onnx',
+        textlineOriFile: 'textline_ori.onnx',
+        recConfig: RecPreprocessConfig(
+          inputHeight: 48,
+          maxWidth: 1280,
+          mean: [0.5, 0.5, 0.5],
+          std: [0.5, 0.5, 0.5],
+          spaceAtEnd: true,
+          useBanglaCleanup: false,
+        ),
+      ),
+      baseUrl: defaultV3ReleaseUrl,
+      zipUrl: '$defaultV3ReleaseUrl/ppocrv5_latin.zip',
+      description: 'English, French, Spanish & German ONNX pack.',
+    ),
+    OcrPackCatalogEntry(
+      manifest: OcrPackManifest(
+        id: 'ppocrv5_devanagari',
+        name: 'Devanagari (Hindi / PP-OCRv5)',
+        version: '5.0.0',
+        languages: ['hin'],
+        detFile: 'det.onnx',
+        recFile: 'rec.onnx',
+        dictFile: 'dict.txt',
+        docOriFile: 'doc_ori.onnx',
+        textlineOriFile: 'textline_ori.onnx',
+        recConfig: RecPreprocessConfig(
+          inputHeight: 48,
+          maxWidth: 1280,
+          mean: [0.5, 0.5, 0.5],
+          std: [0.5, 0.5, 0.5],
+          spaceAtEnd: true,
+          useBanglaCleanup: false,
+        ),
+      ),
+      baseUrl: defaultV3ReleaseUrl,
+      zipUrl: '$defaultV3ReleaseUrl/ppocrv5_devanagari.zip',
+      description: 'Hindi / Devanagari ONNX pack.',
+    ),
+    OcrPackCatalogEntry(
+      manifest: OcrPackManifest(
+        id: 'ppocrv5_arabic',
+        name: 'Arabic & Urdu (PP-OCRv5)',
+        version: '5.0.0',
+        languages: ['ara', 'urd'],
+        detFile: 'det.onnx',
+        recFile: 'rec.onnx',
+        dictFile: 'dict.txt',
+        docOriFile: 'doc_ori.onnx',
+        textlineOriFile: 'textline_ori.onnx',
+        recConfig: RecPreprocessConfig(
+          inputHeight: 48,
+          maxWidth: 1280,
+          mean: [0.5, 0.5, 0.5],
+          std: [0.5, 0.5, 0.5],
+          spaceAtEnd: true,
+          useBanglaCleanup: false,
+        ),
+      ),
+      baseUrl: defaultV3ReleaseUrl,
+      zipUrl: '$defaultV3ReleaseUrl/ppocrv5_arabic.zip',
+      description: 'Arabic & Urdu ONNX pack.',
+    ),
+    OcrPackCatalogEntry(
+      manifest: OcrPackManifest(
+        id: 'layout_v1',
+        name: 'Document Layout (PP-DocLayout-S)',
+        version: '1.0.0',
+        languages: ['ben', 'eng'],
+        layoutFile: 'layout.onnx',
+      ),
+      baseUrl: defaultV3ReleaseUrl,
+      zipUrl: '$defaultV3ReleaseUrl/layout_v1.zip',
+      description: 'Layout block detection model (headers, footers, tables, formulas).',
     ),
   ];
 
@@ -220,6 +339,38 @@ class OcrModelManager {
   }) async {
     final manifest = entry.manifest;
     final dir = await getPackDir(manifest.id);
+
+    if (entry.zipUrl != null && entry.zipUrl!.isNotEmpty) {
+      final zipFile = File('${dir.path}/pack.zip');
+      final partFile = File('${dir.path}/pack.zip.part');
+      try {
+        await _downloadFile(
+          Uri.parse(entry.zipUrl!),
+          zipFile,
+          partFile,
+          onProgress: onProgress == null ? null : (p) => onProgress(p * 0.9),
+        );
+        final bytes = await zipFile.readAsBytes();
+        final archive = ZipDecoder().decodeBytes(bytes);
+        for (final file in archive) {
+          if (!file.isFile) continue;
+          final safeName = file.name.split('/').where((s) => s.isNotEmpty).lastOrNull;
+          if (safeName == null || safeName == '..' || safeName == '.') continue;
+          final out = File('${dir.path}/$safeName');
+          await out.writeAsBytes(file.content as List<int>, flush: true);
+        }
+        final manifestFile = File('${dir.path}/manifest.json');
+        if (!await manifestFile.exists()) {
+          await manifestFile.writeAsString(manifest.toPrettyJson());
+        }
+        onProgress?.call(1.0);
+      } finally {
+        if (await zipFile.exists()) await zipFile.delete();
+        if (await partFile.exists()) await partFile.delete();
+      }
+      return;
+    }
+
     final files = manifest.requiredFiles;
     if (files.isEmpty) {
       throw StateError('Manifest ${manifest.id} has no downloadable files');
@@ -257,10 +408,11 @@ class OcrModelManager {
     }
   }
 
-  /// Resolves the best installed ONNX pack directory for [language], falling back
-  /// to the legacy `onnx_models` directory for Bangla/English if present.
+  /// Resolves the best installed ONNX pack directory for [language], preferring
+  /// higher-version packs (e.g. v3 over v2) and falling back to legacy `onnx_models`.
   Future<String?> resolveOnnxPackDir(String language) async {
     final installed = await listInstalledPacks();
+    installed.sort((a, b) => b.version.compareTo(a.version));
     for (final pack in installed) {
       if (pack.detFile != null &&
           pack.recFile != null &&

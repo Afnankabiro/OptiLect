@@ -113,14 +113,14 @@ In PaddleOCR v3.x, **`PP-FormulaNet`, `PP-FormulaNet_plus`, `UniMERNet`, and `La
 ### Phase 2 — Bangla + Multi-Language Model Upgrades
 - [ ] **Bangla Model v3 (`OptiLect-OCR`):** `BanglaSVTR` (`models/bangla_svtr.py`, `train_bangla_svtr.ipynb`) and `DBNetRepLK` (`models/replk_dbnet.py`, `train_det_replk.ipynb`) are implemented; *awaiting GPU training run, distillation, and release upload*.
 - [ ] **Import `PP-OCRv6_tiny` / `PP-OCRv6_small` ONNX Packs:** `export_paddle_onnx.ipynb` exporter is ready; *awaiting release upload and Settings catalog entries*.
-- [ ] **Import `PP-OCRv5` Regional Script Packs:** `export_paddle_onnx.ipynb` supports Latin/Devanagari/Arabic packs; *awaiting release upload and `TtsService` locale mapping*.
+- [ ] **Import `PP-OCRv5` Regional Script Packs:** Added `ppocrv5_latin`, `ppocrv5_devanagari`, `ppocrv5_arabic`, `ben_eng_v3`, and `layout_v1` zip-pack entries to `OcrModelManager.builtInCatalog` (pointing to `onnx-packs-v3`) and mapped OCR languages to Android `TtsService.localeForOcrLanguage` locales; *awaiting release publish from draft*.
 
 ### Phase 3 — Layout Analysis, Reading Order & Tables (`PP-StructureV3` on Mobile)
 - [ ] **Layout Detection (`PP-DocLayout-S` / `M`):** `train_layout_paddlex.ipynb` and `manifest.json` `layout` field are ready; *`OnnxOcrEngine.kt` layout inference wiring pending*.
-- [ ] **Smart Reading Order & Noise Filtering:** Recursive XY-cut column-aware sorting (`sortReadingOrderXYCut`) is implemented in `OnnxOcrEngine.kt`; *Reader/Editor setting to auto-skip headers/footers/page numbers during TTS playback pending*.
+- [x] **Smart Reading Order & Noise Filtering:** Implemented recursive XY-cut column-aware sorting (`sortReadingOrderXYCut`) in `OnnxOcrEngine.kt` and added a Settings toggle (`skipLayoutNoise`) to **auto-skip headers, footers, and page numbers** during TTS playback and export.
 - [x] **Structured `ScanPage` Data Model:** Extended `ScanPage` in `lib/core/models/scan_project.dart` with `LayoutBlock` entries (`type`, `readingOrder`, `box`, `text`, `html`, `latex`, `isSkippableNoise`) while staying backwards-compatible with existing saved JSON scans.
 - [ ] **Table Recognition (`SLANet_plus` + `PP-LCNet_x1_0_table_cls`):** Crop detected `table` blocks, run `SLANet_plus` (6.9 MB) + cell OCR, render clean tables in Reader view, and add **Row-by-Row TTS Narration** (e.g., *"Row 1, Column Price: 50 Taka"*).
-- [ ] **Export Formats:** Add **Markdown / HTML / Plain Text** export (`doc2md`-style) from structured `LayoutBlock` output.
+- [x] **Export Formats:** Added **Markdown / HTML / Plain Text** export (`DocumentExporter` + Reader AppBar export menu) from structured `LayoutBlock` output (with `recognizedText` fallback).
 
 ### Phase 4 — Page Rectification, Equations & Optional Companion Server
 - [ ] **Optional Page Dewarping (`UVDoc`):** Add a "Flatten Curved Page" pre-processing toggle using `UVDoc` (30.3 MB) for thick books, plus auto-edge `CropQuad` suggestions in `/editor/:scanId`.

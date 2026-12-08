@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/l10n/app_localizations.dart';
+import '../../../core/services/app_info_service.dart';
 import '../../../core/services/preferences_service.dart';
 import '../../../core/services/tts_service.dart';
 import '../../ocr/data/ocr_model_manager.dart';
@@ -31,12 +32,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   late String _ocrLang;
   late bool _useBestModel;
   late bool _useOnnxGpu;
+  late bool _skipLayoutNoise;
   late double _ttsSpeed;
 
   Map<String, bool> _downloadedModels = {};
   final Map<String, double?> _downloadProgress = {};
   final Map<String, bool> _packReady = {};
   final Map<String, double?> _packProgress = {};
+  AppVersionInfo _versionInfo = const AppVersionInfo(
+    versionName: '1.0.0',
+    gitCommit: 'dev',
+    isRelease: false,
+  );
 
   @override
   void initState() {
@@ -45,12 +52,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _ocrLang = prefs.ocrLanguage;
     _useBestModel = prefs.useBestOcrModel;
     _useOnnxGpu = prefs.useOnnxGpuOcr;
+    _skipLayoutNoise = prefs.skipLayoutNoise;
     _ttsSpeed = prefs.ttsSpeed;
     _refreshModelStatus();
   }
 
   Future<void> _refreshModelStatus() async {
     final manager = ref.read(ocrModelManagerProvider);
+    final versionInfo = await ref.read(appInfoServiceProvider).getVersionInfo();
     final status = await manager.getDownloadedStatus();
     final packStatus = <String, bool>{};
     for (final entry in OcrModelManager.builtInCatalog) {
@@ -61,6 +70,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
     if (mounted) {
       setState(() {
+        _versionInfo = versionInfo;
         _downloadedModels = status;
         _packReady
           ..clear()
@@ -329,14 +339,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             subtitle: Text('${_ttsSpeed.toStringAsFixed(2)}x (System default)'),
             onTap: _showTtsSettings,
           ),
+          SwitchListTile(
+            secondary: const Icon(Icons.filter_alt_outlined),
+            title: const Text('Skip Headers, Footers & Page Numbers'),
+            subtitle: const Text(
+              'Auto-skips running headers, footers, and page numbers during TTS and export when layout blocks are available.',
+            ),
+            value: _skipLayoutNoise,
+            onChanged: (val) async {
+              await ref
+                  .read(preferencesServiceProvider)
+                  .setSkipLayoutNoise(val);
+              if (mounted) setState(() => _skipLayoutNoise = val);
+            },
+          ),
           ListTile(
             leading: const Icon(Icons.info_outline),
             title: Text(l10n.settingsAbout),
-            subtitle: const Text('OptiLect v0.1.0 • GNU GPLv3'),
+            subtitle: Text('OptiLect ${_versionInfo.subtitleVersion} • GNU GPLv3'),
             onTap: () => showAboutDialog(
               context: context,
               applicationName: l10n.appTitle,
-              applicationVersion: '0.1.0',
+              applicationVersion: _versionInfo.dialogVersion,
               applicationLegalese: 'Licensed under GNU GPLv3',
             ),
           ),

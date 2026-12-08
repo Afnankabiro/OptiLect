@@ -4,10 +4,29 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+fun resolveGitCommit(projectDir: java.io.File): String {
+    val envSha = System.getenv("GITHUB_SHA")?.trim()
+    if (!envSha.isNullOrEmpty()) return envSha.take(7)
+    return try {
+        val proc = ProcessBuilder("git", "rev-parse", "--short", "HEAD")
+            .directory(projectDir)
+            .redirectErrorStream(true)
+            .start()
+        val out = proc.inputStream.bufferedReader().readText().trim()
+        if (proc.waitFor() == 0 && out.isNotEmpty()) out else "dev"
+    } catch (_: Exception) {
+        "dev"
+    }
+}
+
 android {
     namespace = "com.optilect.optilect"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
+
+    buildFeatures {
+        buildConfig = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -27,6 +46,7 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        buildConfigField("String", "GIT_COMMIT", "\"${resolveGitCommit(rootProject.projectDir.parentFile)}\"")
     }
 
     signingConfigs {
