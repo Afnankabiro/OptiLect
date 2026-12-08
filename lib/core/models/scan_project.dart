@@ -170,6 +170,48 @@ class BlackoutStroke {
   }
 }
 
+/// A structured document layout block (e.g. title, text, header, table, formula).
+class LayoutBlock {
+  const LayoutBlock({
+    required this.type,
+    required this.readingOrder,
+    required this.box,
+    this.text = '',
+    this.html,
+    this.latex,
+  });
+
+  final String type;
+  final int readingOrder;
+  final NormalizedRect box;
+  final String text;
+  final String? html;
+  final String? latex;
+
+  bool get isSkippableNoise =>
+      type == 'header' || type == 'footer' || type == 'page_number';
+
+  Map<String, dynamic> toJson() => {
+        'type': type,
+        'readingOrder': readingOrder,
+        'box': box.toJson(),
+        'text': text,
+        if (html != null) 'html': html,
+        if (latex != null) 'latex': latex,
+      };
+
+  factory LayoutBlock.fromJson(Map<String, dynamic> json) {
+    return LayoutBlock(
+      type: (json['type'] as String?) ?? 'text',
+      readingOrder: (json['readingOrder'] as num?)?.toInt() ?? 0,
+      box: NormalizedRect.fromJson(json['box'] as Map<String, dynamic>),
+      text: (json['text'] as String?) ?? '',
+      html: json['html'] as String?,
+      latex: json['latex'] as String?,
+    );
+  }
+}
+
 /// A single captured page inside a multi-page [ScanProject].
 class ScanPage {
   ScanPage({
@@ -182,6 +224,7 @@ class ScanPage {
     this.processedImagePath,
     this.recognizedText = '',
     this.ocrLines = const [],
+    this.layoutBlocks = const [],
   }) : cropQuad = cropQuad ?? CropQuad.fromRect(cropRect);
 
   final String id;
@@ -193,6 +236,7 @@ class ScanPage {
   final String? processedImagePath;
   final String recognizedText;
   final List<OcrLine> ocrLines;
+  final List<LayoutBlock> layoutBlocks;
 
   ScanPage copyWith({
     int? pageIndex,
@@ -202,6 +246,7 @@ class ScanPage {
     String? processedImagePath,
     String? recognizedText,
     List<OcrLine>? ocrLines,
+    List<LayoutBlock>? layoutBlocks,
   }) {
     return ScanPage(
       id: id,
@@ -213,6 +258,7 @@ class ScanPage {
       processedImagePath: processedImagePath ?? this.processedImagePath,
       recognizedText: recognizedText ?? this.recognizedText,
       ocrLines: ocrLines ?? this.ocrLines,
+      layoutBlocks: layoutBlocks ?? this.layoutBlocks,
     );
   }
 
@@ -226,6 +272,8 @@ class ScanPage {
         'processedImagePath': processedImagePath,
         'recognizedText': recognizedText,
         'ocrLines': ocrLines.map((l) => l.toJson()).toList(),
+        if (layoutBlocks.isNotEmpty)
+          'layoutBlocks': layoutBlocks.map((b) => b.toJson()).toList(),
       };
 
   factory ScanPage.fromJson(Map<String, dynamic> json) {
@@ -247,6 +295,10 @@ class ScanPage {
       recognizedText: (json['recognizedText'] as String?) ?? '',
       ocrLines: (json['ocrLines'] as List<dynamic>?)
               ?.map((l) => OcrLine.fromJson(l as Map<String, dynamic>))
+              .toList() ??
+          const [],
+      layoutBlocks: (json['layoutBlocks'] as List<dynamic>?)
+              ?.map((b) => LayoutBlock.fromJson(b as Map<String, dynamic>))
               .toList() ??
           const [],
     );

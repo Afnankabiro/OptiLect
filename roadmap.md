@@ -105,20 +105,20 @@ In PaddleOCR v3.x, **`PP-FormulaNet`, `PP-FormulaNet_plus`, `UniMERNet`, and `La
 ## 4. Phased Implementation Plan
 
 ### Phase 1 — App Architecture & Pipeline Foundations
-- [ ] **Manifest-Driven `OcrModelManager`:** Replace the hardcoded `['det.onnx', 'rec.onnx', 'bn_dict.txt']` layout in `OcrModelManager` & `OcrService` with per-pack folders (`models/<packId>/manifest.json`) supporting multiple languages, `inference.yml` preprocessing parameters (height 32 vs 48, mean/std), and model versioning.
-- [ ] **Upgrade `onnxruntime-android`:** Bump `com.microsoft.onnxruntime:onnxruntime-android` in `android/app/build.gradle.kts` from `1.20.0` to `1.21.1+` (matching PaddleOCR's `ppocr-android` baseline) and benchmark INT8 quantization (`quantize_dynamic`) for faster CPU/NNAPI execution.
-- [ ] **Auto Page & Line Orientation:** Bundle/import `PP-LCNet_x1_0_doc_ori` (7 MB) and `PP-LCNet_x0_25_textline_ori` (0.96 MB) into `OnnxOcrEngine.kt` to auto-fix rotated captures before detection/recognition.
-- [ ] **Tesseract Language Expansion (Quick Win):** Allow `OcrModelManager` to download additional `tessdata_best` / `tessdata_fast` packs (`hin`, `ara`, `urd`, `tam`, `fra`, `spa`, `deu`, etc.) dynamically while ONNX packs roll out.
+- [x] **Manifest-Driven `OcrModelManager`:** Replaced the hardcoded `['det.onnx', 'rec.onnx', 'bn_dict.txt']` layout in `OcrModelManager` & `OcrService` with per-pack folders (`models/<packId>/manifest.json`, `OcrPackManifest`) supporting multiple languages, preprocessing parameters (height 48/64, mean/std), model versioning, and legacy `onnx_models/` fallback.
+- [x] **Upgrade `onnxruntime-android`:** Bumped `com.microsoft.onnxruntime:onnxruntime-android` in `android/app/build.gradle.kts` from `1.20.0` to `1.21.1` *(on-device INT8 benchmarking still pending)*.
+- [x] **Auto Page & Line Orientation:** Added `doc_ori.onnx` (`0°/90°/180°/270°`) and `textline_ori.onnx` (`0°/180°`) inference hooks in `OnnxOcrEngine.kt` *(awaiting exported `.onnx` release assets)*.
+- [x] **Tesseract Language Expansion (Quick Win):** Added `hin`, `ara`, `urd`, `tam`, `fra`, `spa`, and `deu` to `OcrModelManager.supportedModels` and the Settings language picker.
 
 ### Phase 2 — Bangla + Multi-Language Model Upgrades
-- [ ] **Bangla Model v3 (`OptiLect-OCR`):** Train `BanglaSVTR` (height=48, `LightSVTR` neck, auxiliary NRTR loss, knowledge distillation) + `RepLKFPN`-style `det.onnx`, with expanded synthetic curved/shadowed Bangla + English + STEM datasets.
-- [ ] **Import `PP-OCRv6_tiny` / `PP-OCRv6_small` ONNX Packs:** Expose a "Universal 50 Languages (Latin / EN / CJK)" downloadable pack in Settings.
-- [ ] **Import `PP-OCRv5` Regional Script Packs:** Add downloadable packs for Devanagari (Hindi/Nepali/Marathi), Arabic/Urdu, Tamil, Telugu, Thai, Cyrillic, and Korean—and map each pack to its corresponding Android `TtsService` locale.
+- [ ] **Bangla Model v3 (`OptiLect-OCR`):** `BanglaSVTR` (`models/bangla_svtr.py`, `train_bangla_svtr.ipynb`) and `DBNetRepLK` (`models/replk_dbnet.py`, `train_det_replk.ipynb`) are implemented; *awaiting GPU training run, distillation, and release upload*.
+- [ ] **Import `PP-OCRv6_tiny` / `PP-OCRv6_small` ONNX Packs:** `export_paddle_onnx.ipynb` exporter is ready; *awaiting release upload and Settings catalog entries*.
+- [ ] **Import `PP-OCRv5` Regional Script Packs:** `export_paddle_onnx.ipynb` supports Latin/Devanagari/Arabic packs; *awaiting release upload and `TtsService` locale mapping*.
 
 ### Phase 3 — Layout Analysis, Reading Order & Tables (`PP-StructureV3` on Mobile)
-- [ ] **Layout Detection (`PP-DocLayout-S` / `M`):** Run layout analysis before OCR to classify `text`, `title`, `header`, `footer`, `page number`, `table`, `formula`, and `figure`.
-- [ ] **Smart Reading Order & Noise Filtering:** Implement XY-cut / column-aware sorting in `OnnxOcrEngine.kt` and add a Reader/Editor setting to **auto-skip headers, footers, and page numbers** during TTS playback.
-- [ ] **Structured `ScanPage` Data Model:** Extend `ScanPage` in `lib/core/models/scan_project.dart` with `LayoutBlock` entries (`type`, `readingOrder`, `box`, `text`, `html`, `latex`) while staying backwards-compatible with existing saved JSON scans.
+- [ ] **Layout Detection (`PP-DocLayout-S` / `M`):** `train_layout_paddlex.ipynb` and `manifest.json` `layout` field are ready; *`OnnxOcrEngine.kt` layout inference wiring pending*.
+- [ ] **Smart Reading Order & Noise Filtering:** Recursive XY-cut column-aware sorting (`sortReadingOrderXYCut`) is implemented in `OnnxOcrEngine.kt`; *Reader/Editor setting to auto-skip headers/footers/page numbers during TTS playback pending*.
+- [x] **Structured `ScanPage` Data Model:** Extended `ScanPage` in `lib/core/models/scan_project.dart` with `LayoutBlock` entries (`type`, `readingOrder`, `box`, `text`, `html`, `latex`, `isSkippableNoise`) while staying backwards-compatible with existing saved JSON scans.
 - [ ] **Table Recognition (`SLANet_plus` + `PP-LCNet_x1_0_table_cls`):** Crop detected `table` blocks, run `SLANet_plus` (6.9 MB) + cell OCR, render clean tables in Reader view, and add **Row-by-Row TTS Narration** (e.g., *"Row 1, Column Price: 50 Taka"*).
 - [ ] **Export Formats:** Add **Markdown / HTML / Plain Text** export (`doc2md`-style) from structured `LayoutBlock` output.
 

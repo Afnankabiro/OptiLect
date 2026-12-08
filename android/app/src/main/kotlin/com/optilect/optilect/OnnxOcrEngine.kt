@@ -404,6 +404,43 @@ class OnnxOcrEngine {
         return floatArrayOf(m[0][3].toFloat(), m[1][3].toFloat(), m[2][3].toFloat())
     }
 
+    /**
+     * Recursive XY-cut reading-order sort: splits along horizontal whitespace gaps
+     * first (paragraphs/sections), then vertical column gaps (multi-column pages),
+     * falling back to top-to-bottom / left-to-right within each leaf block.
+     */
+    private fun sortReadingOrderXYCut(lines: List<DetectedLine>, depth: Int = 0): List<DetectedLine> {
+        if (lines.size <= 1 || depth > 8) {
+            return lines.sortedWith(compareBy<DetectedLine> { (it.box.top * 50f).roundToInt() }.thenBy { it.box.left })
+        }
+
+        // Try horizontal cut (find vertical gap >= 0.015 in normalized Y).
+        val byTop = lines.sortedBy { it.box.top }
+        var maxYBottom = byTop[0].box.bottom
+        for (i in 1 until byTop.size) {
+            if (byTop[i].box.top - maxYBottom > 0.015f) {
+                val upper = sortReadingOrderXYCut(byTop.subList(0, i), depth + 1)
+                val lower = sortReadingOrderXYCut(byTop.subList(i, byTop.size), depth + 1)
+                return upper + lower
+            }
+            maxYBottom = max(maxYBottom, byTop[i].box.bottom)
+        }
+
+        // Try vertical cut (find horizontal column gap >= 0.025 in normalized X).
+        val byLeft = lines.sortedBy { it.box.left }
+        var maxXRight = byLeft[0].box.right
+        for (i in 1 until byLeft.size) {
+            if (byLeft[i].box.left - maxXRight > 0.025f) {
+                val leftCol = sortReadingOrderXYCut(byLeft.subList(0, i), depth + 1)
+                val rightCol = sortReadingOrderXYCut(byLeft.subList(i, byLeft.size), depth + 1)
+                return leftCol + rightCol
+            }
+            maxXRight = max(maxXRight, byLeft[i].box.right)
+        }
+
+        return lines.sortedWith(compareBy<DetectedLine> { (it.box.top * 50f).roundToInt() }.thenBy { it.box.left })
+    }
+
     private fun detectLines(det: OrtSession, bitmap: Bitmap, cfg: PackConfig): List<DetectedLine> {
         val srcW = bitmap.width
         val srcH = bitmap.height
@@ -583,8 +620,7 @@ class OnnxOcrEngine {
             }
         }
 
-        lines.sortWith(compareBy<DetectedLine> { (it.box.top * 50f).roundToInt() }.thenBy { it.box.left })
-        return lines
+        return sortReadingOrderXYCut(lines)
     }
 
     private class PreparedLine(

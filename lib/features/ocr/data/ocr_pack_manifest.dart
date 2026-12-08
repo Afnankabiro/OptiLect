@@ -78,6 +78,7 @@ class OcrPackManifest {
     this.dictFile,
     this.docOriFile,
     this.textlineOriFile,
+    this.layoutFile,
     this.recConfig = const RecPreprocessConfig(),
     this.detConfig = const DetPreprocessConfig(),
   });
@@ -91,6 +92,7 @@ class OcrPackManifest {
   final String? dictFile;
   final String? docOriFile;
   final String? textlineOriFile;
+  final String? layoutFile;
   final RecPreprocessConfig recConfig;
   final DetPreprocessConfig detConfig;
 
@@ -102,6 +104,7 @@ class OcrPackManifest {
         if (docOriFile != null && docOriFile!.isNotEmpty) docOriFile!,
         if (textlineOriFile != null && textlineOriFile!.isNotEmpty)
           textlineOriFile!,
+        if (layoutFile != null && layoutFile!.isNotEmpty) layoutFile!,
       ];
 
   bool supportsLanguage(String language) {
@@ -126,6 +129,7 @@ class OcrPackManifest {
       dictFile: files['dict'] as String?,
       docOriFile: files['docOri'] as String?,
       textlineOriFile: files['textlineOri'] as String?,
+      layoutFile: files['layout'] as String?,
       recConfig: json['recConfig'] is Map<String, dynamic>
           ? RecPreprocessConfig.fromJson(
               json['recConfig'] as Map<String, dynamic>,
@@ -150,6 +154,7 @@ class OcrPackManifest {
           if (dictFile != null) 'dict': dictFile,
           if (docOriFile != null) 'docOri': docOriFile,
           if (textlineOriFile != null) 'textlineOri': textlineOriFile,
+          if (layoutFile != null) 'layout': layoutFile,
         },
         'recConfig': recConfig.toJson(),
         'detConfig': detConfig.toJson(),
