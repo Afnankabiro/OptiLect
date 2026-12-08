@@ -5,6 +5,7 @@ import '../../features/capture/presentation/camera_screen.dart';
 import '../../features/editor/presentation/editor_screen.dart';
 import '../../features/library/presentation/home_screen.dart';
 import '../../features/reader/presentation/reader_screen.dart';
+import '../../features/settings/presentation/logging_screen.dart';
 import '../../features/settings/presentation/settings_screen.dart';
 
 final appRouterProvider = Provider<GoRouter>((ref) {
@@ -40,6 +41,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/settings',
         builder: (context, state) => const SettingsScreen(),
+      ),
+      GoRoute(
+        path: '/settings/logging',
+        builder: (context, state) => const LoggingScreen(),
       ),
     ],
   );

@@ -13,6 +13,7 @@ import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -143,6 +144,39 @@ class MainActivity : FlutterActivity() {
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             }
             startActivityForResult(intent, requestCode)
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.optilect/file_share",
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "shareFile") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val path = call.argument<String>("path")
+            val mimeType = call.argument<String>("mimeType") ?: "text/plain"
+            if (path.isNullOrEmpty()) {
+                result.error("INVALID_ARGS", "Missing path", null)
+                return@setMethodCallHandler
+            }
+            try {
+                val file = File(path)
+                require(file.exists()) { "File not found: $path" }
+                val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = mimeType
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, file.name)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(sendIntent, "Share log")
+                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                startActivity(chooser)
+                result.success(true)
+            } catch (e: Exception) {
+                result.error("SHARE_FAILED", e.message ?: "Unknown error", null)
+            }
         }
     }
 

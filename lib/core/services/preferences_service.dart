@@ -18,6 +18,7 @@ class PreferencesService {
   static const _skipLayoutNoiseKey = 'skip_layout_noise';
   static const _selectedOnnxPackIdKey = 'selected_onnx_pack_id';
   static const _selectedOnnxDetPackIdKey = 'selected_onnx_det_pack_id';
+  static const _inferenceLoggingKey = 'inference_logging_enabled';
 
   String get ocrLanguage => _prefs.getString(_ocrLanguageKey) ?? 'ben+eng';
   Future<void> setOcrLanguage(String lang) =>
@@ -58,4 +59,11 @@ class PreferencesService {
   Future<void> setSelectedOnnxDetPackId(String? packId) => packId == null
       ? _prefs.remove(_selectedOnnxDetPackIdKey)
       : _prefs.setString(_selectedOnnxDetPackIdKey, packId);
+
+  /// Whether a plain-text inference log is written per OCR session.
+  /// Off by default; existing log files are kept when toggled off.
+  bool get inferenceLoggingEnabled =>
+      _prefs.getBool(_inferenceLoggingKey) ?? false;
+  Future<void> setInferenceLoggingEnabled(bool value) =>
+      _prefs.setBool(_inferenceLoggingKey, value);
 }

@@ -8,13 +8,16 @@ import 'package:tesseract_ocr/src/io_helper.dart' as io_helper;
 import 'package:tesseract_ocr/tesseract_ocr.dart';
 
 import '../../../core/models/scan_project.dart';
+import '../../../core/services/inference_log_service.dart';
 import '../../../core/services/preferences_service.dart';
+import 'inference_session_log.dart';
 import 'ocr_model_manager.dart';
 
 final ocrServiceProvider = Provider<OcrService>((ref) {
   return OcrService(
     ref.read(preferencesServiceProvider),
     modelManager: ref.read(ocrModelManagerProvider),
+    logService: ref.read(inferenceLogServiceProvider),
   );
 });
 
@@ -187,14 +190,19 @@ class HocrParser {
 /// Runs offline OCR on processed page images (ONNX Runtime NNAPI when enabled,
 /// falling back to Tesseract).
 class OcrService {
-  OcrService(this._prefs, {OcrModelManager? modelManager})
-      : _modelManager = modelManager ?? OcrModelManager();
+  OcrService(
+    this._prefs, {
+    OcrModelManager? modelManager,
+    InferenceLogService? logService,
+  })  : _modelManager = modelManager ?? OcrModelManager(),
+        _logService = logService;
 
   static const MethodChannel _channel = MethodChannel('tesseract_ocr');
   static const MethodChannel _onnxChannel =
       MethodChannel('com.optilect/onnx_ocr');
   final PreferencesService _prefs;
   final OcrModelManager _modelManager;
+  final InferenceLogService? _logService;
 
   static OcrResult buildResultFromOnnxLines(List<dynamic> rawLines) {
     // Parse every line first so layout blocks can reorder them. The native
@@ -459,27 +467,55 @@ class OcrService {
     String imagePath, {
     required String language,
   }) async {
-    final onnxPack = await _resolveOnnxPack(language);
-    if (onnxPack != null) {
+    final startedAt = DateTime.now();
+    final stopwatch = Stopwatch()..start();
+    String? onnxError;
+    String? fallbackReason;
+    ResolvedOnnxPack? pack;
+
+    Future<OcrResult> logged(OcrResult result, String engine) async {
+      await _writeSessionLog(
+        startedAt: startedAt,
+        durationMs: stopwatch.elapsedMilliseconds,
+        imagePath: imagePath,
+        language: language,
+        engine: engine,
+        result: result,
+        pack: pack,
+        error: onnxError,
+        fallbackReason: fallbackReason,
+      );
+      return result;
+    }
+
+    pack = await _resolveOnnxPack(language);
+    if (pack != null) {
       try {
         final rawLines = await _onnxChannel.invokeMethod<List<dynamic>>(
           'recognize',
           {
             'imagePath': imagePath,
-            'modelDir': onnxPack.recDir,
-            'detModelDir': onnxPack.detDir,
-            if (onnxPack.layoutDir != null)
-              'layoutModelDir': onnxPack.layoutDir,
+            'modelDir': pack.recDir,
+            'detModelDir': pack.detDir,
+            if (pack.layoutDir != null) 'layoutModelDir': pack.layoutDir,
           },
         );
         if (rawLines != null && rawLines.isNotEmpty) {
           final result = buildResultFromOnnxLines(rawLines);
-          if (result.text.isNotEmpty) return result;
+          if (result.text.isNotEmpty) return await logged(result, 'onnx');
+          fallbackReason = 'ONNX returned no text';
+        } else {
+          fallbackReason = 'ONNX returned no lines';
         }
-      } catch (_) {
+      } catch (e) {
         // Fall back to Tesseract if ONNX fails on an unsupported op.
+        onnxError = e.toString();
+        fallbackReason = 'ONNX RPC failed; fell back to Tesseract';
       }
+    } else if (_prefs.useOnnxGpuOcr) {
+      fallbackReason = 'No ONNX pack resolved for $language';
     }
+
     final bestParent = await _resolveBestTessDataParent(language);
     final tessDataPath = bestParent ??
         await io_helper.loadTessDataToAppDocuments(
@@ -496,7 +532,7 @@ class OcrService {
 
     if (hocr != null && hocr.contains('ocr_page')) {
       final parsed = HocrParser.parse(hocr);
-      if (parsed.text.isNotEmpty) return parsed;
+      if (parsed.text.isNotEmpty) return logged(parsed, 'tesseract');
     }
 
     final raw = await TesseractOcr.extractText(
@@ -507,6 +543,50 @@ class OcrService {
         tessDataPath: bestParent,
       ),
     );
-    return OcrResult(text: OcrTextPostProcessor.clean(raw), lines: const []);
+    return logged(
+      OcrResult(text: OcrTextPostProcessor.clean(raw), lines: const []),
+      'tesseract',
+    );
+  }
+
+  /// Writes one plain-text inference-session log when logging is enabled
+  /// (no-op otherwise, and database/log failures never break OCR).
+  Future<void> _writeSessionLog({
+    required DateTime startedAt,
+    required int durationMs,
+    required String imagePath,
+    required String language,
+    required String engine,
+    required OcrResult result,
+    ResolvedOnnxPack? pack,
+    String? error,
+    String? fallbackReason,
+  }) async {
+    final logService = _logService;
+    if (logService == null || !logService.enabled) return;
+    try {
+      final summary = engine == 'onnx' && pack != null
+          ? 'ONNX det=${pack.detPackId ?? 'legacy'} '
+              'rec=${pack.recPackId ?? 'legacy'} '
+              'layout=${pack.layoutPackId ?? 'none'}'
+          : 'Tesseract $language';
+      await logService.writeEntry(
+        buildInferenceSessionLog(
+          startedAt: startedAt,
+          durationMs: durationMs,
+          imagePath: imagePath,
+          language: language,
+          engine: engine,
+          result: OcrResultLogData.fromResult(result, summary),
+          pack: pack,
+          error: error,
+          fallbackReason: fallbackReason,
+        ),
+        summary: summary,
+        startedAt: startedAt,
+      );
+    } catch (_) {
+      // Logging must never break OCR.
+    }
   }
 }

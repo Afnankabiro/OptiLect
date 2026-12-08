@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/services/app_info_service.dart';
@@ -475,6 +476,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   .setSkipLayoutNoise(val);
               if (mounted) setState(() => _skipLayoutNoise = val);
             },
+          ),
+          ListTile(
+            leading: const Icon(Icons.receipt_long_outlined),
+            title: const Text('Logging'),
+            subtitle: const Text('Inference session logs'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push('/settings/logging'),
           ),
           ListTile(
             leading: const Icon(Icons.info_outline),
