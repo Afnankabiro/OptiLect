@@ -33,6 +33,28 @@ class OcrResult {
   final List<LayoutBlock> layoutBlocks;
 }
 
+/// One parsed ONNX line before layout-based reordering.
+class _OnnxLineEntry {
+  const _OnnxLineEntry({
+    required this.text,
+    required this.box,
+    this.polygon,
+    this.blockIndex,
+    this.blockType,
+    this.blockBox,
+  });
+
+  final String text;
+  final NormalizedRect box;
+  final List<Offset>? polygon;
+
+  /// Native layout block index, -1 for orphan lines, null when no layout
+  /// model ran.
+  final int? blockIndex;
+  final String? blockType;
+  final NormalizedRect? blockBox;
+}
+
 /// Cleans raw Tesseract OCR output for smoother reading and TTS playback.
 class OcrTextPostProcessor {
   static final _multiNewline = RegExp(r'\n{2,}');
@@ -175,23 +197,20 @@ class OcrService {
   final OcrModelManager _modelManager;
 
   static OcrResult buildResultFromOnnxLines(List<dynamic> rawLines) {
-    final lines = <OcrLine>[];
-    final layoutBlocks = <LayoutBlock>[];
-    // Native layout blockIndex -> position in layoutBlocks. Only populated
-    // when the native engine ran a layout model (it then sends blockIndex
-    // on every line; -1 means the line fell outside every layout block).
-    final blockPosByIndex = <int, int>{};
-    final buffer = StringBuffer();
+    // Parse every line first so layout blocks can reorder them. The native
+    // engine sends blockIndex = index into its XY-cut-sorted layout boxes;
+    // detector order alone interleaves columns on multi-column pages, so
+    // when a layout model ran, lines are emitted block by block (native
+    // block order, original line order within a block) and offsets/text
+    // are rebuilt in that order. Orphan lines (blockIndex -1) keep their
+    // relative order after the assigned blocks. Without any assigned
+    // block, the incoming order is preserved and no blocks are reported.
+    final entries = <_OnnxLineEntry>[];
 
     for (final item in rawLines) {
       if (item is! Map) continue;
       final cleaned = OcrTextPostProcessor.clean((item['text'] as String?) ?? '');
       if (cleaned.isEmpty) continue;
-
-      if (buffer.isNotEmpty) buffer.write('\n');
-      final start = buffer.length;
-      buffer.write(cleaned);
-      final end = buffer.length;
 
       final left = ((item['left'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0);
       final top = ((item['top'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0);
@@ -217,66 +236,109 @@ class OcrService {
         width: right - left,
         height: bottom - top,
       );
-      lines.add(
-        OcrLine(
-          text: cleaned,
-          startOffset: start,
-          endOffset: end,
-          box: lineBox,
-          polygon: polygon,
-        ),
-      );
 
+      int? blockIndex;
+      String? blockType;
+      NormalizedRect? blockBox;
       if (item.containsKey('blockIndex')) {
-        final blockIndex = (item['blockIndex'] as num?)?.toInt() ?? -1;
+        final idx = (item['blockIndex'] as num?)?.toInt() ?? -1;
         final bLeft = (item['blockLeft'] as num?)?.toDouble();
-        if (blockIndex >= 0 && bLeft != null) {
+        if (idx >= 0 && bLeft != null) {
+          final clampedLeft = bLeft.clamp(0.0, 1.0);
           final bTop = ((item['blockTop'] as num?)?.toDouble() ?? top)
               .clamp(0.0, 1.0);
           final bRight =
               ((item['blockRight'] as num?)?.toDouble() ?? right)
-                  .clamp(bLeft.clamp(0.0, 1.0), 1.0);
+                  .clamp(clampedLeft, 1.0);
           final bBottom =
               ((item['blockBottom'] as num?)?.toDouble() ?? bottom)
                   .clamp(bTop, 1.0);
-          final existingPos = blockPosByIndex[blockIndex];
-          if (existingPos == null) {
-            blockPosByIndex[blockIndex] = layoutBlocks.length;
-            layoutBlocks.add(
-              LayoutBlock(
-                type: (item['blockType'] as String?) ?? 'text',
-                readingOrder: layoutBlocks.length,
-                box: NormalizedRect(
-                  left: bLeft.clamp(0.0, 1.0),
-                  top: bTop,
-                  width: bRight - bLeft.clamp(0.0, 1.0),
-                  height: bBottom - bTop,
-                ),
-                text: cleaned,
-              ),
-            );
-          } else {
-            final existing = layoutBlocks[existingPos];
-            layoutBlocks[existingPos] = LayoutBlock(
-              type: existing.type,
-              readingOrder: existing.readingOrder,
-              box: existing.box,
-              text: '${existing.text}\n$cleaned',
-            );
-          }
-        } else {
-          // Layout ran but this line is outside every block: keep it as its
-          // own text block so reading order/text are never lost.
-          layoutBlocks.add(
-            LayoutBlock(
-              type: 'text',
-              readingOrder: layoutBlocks.length,
-              box: lineBox,
-              text: cleaned,
-            ),
+          blockIndex = idx;
+          blockType = (item['blockType'] as String?) ?? 'text';
+          blockBox = NormalizedRect(
+            left: clampedLeft,
+            top: bTop,
+            width: bRight - clampedLeft,
+            height: bBottom - bTop,
           );
+        } else {
+          blockIndex = -1;
         }
       }
+
+      entries.add(
+        _OnnxLineEntry(
+          text: cleaned,
+          box: lineBox,
+          polygon: polygon,
+          blockIndex: blockIndex,
+          blockType: blockType,
+          blockBox: blockBox,
+        ),
+      );
+    }
+
+    final layoutBlocks = <LayoutBlock>[];
+    final List<_OnnxLineEntry> ordered;
+    final assignedIndices = <int>{
+      for (final e in entries)
+        if (e.blockIndex != null && e.blockIndex! >= 0) e.blockIndex!,
+    };
+
+    if (assignedIndices.isEmpty) {
+      ordered = entries;
+    } else {
+      final sortedBlockIndices = assignedIndices.toList()..sort();
+      ordered = [
+        for (final idx in sortedBlockIndices)
+          ...entries.where((e) => e.blockIndex == idx),
+        ...entries.where((e) => e.blockIndex == null || e.blockIndex! < 0),
+      ];
+
+      for (final idx in sortedBlockIndices) {
+        final group = entries.where((e) => e.blockIndex == idx).toList();
+        final first = group.first;
+        layoutBlocks.add(
+          LayoutBlock(
+            type: first.blockType ?? 'text',
+            readingOrder: layoutBlocks.length,
+            box: first.blockBox ?? first.box,
+            text: group.map((e) => e.text).join('\n'),
+          ),
+        );
+      }
+      // Orphans become singleton text blocks after the assigned blocks so
+      // their text is never lost from export/TTS.
+      for (final e in entries.where(
+        (e) => e.blockIndex == null || e.blockIndex! < 0,
+      )) {
+        layoutBlocks.add(
+          LayoutBlock(
+            type: 'text',
+            readingOrder: layoutBlocks.length,
+            box: e.box,
+            text: e.text,
+          ),
+        );
+      }
+    }
+
+    final lines = <OcrLine>[];
+    final buffer = StringBuffer();
+    for (final e in ordered) {
+      if (buffer.isNotEmpty) buffer.write('\n');
+      final start = buffer.length;
+      buffer.write(e.text);
+      final end = buffer.length;
+      lines.add(
+        OcrLine(
+          text: e.text,
+          startOffset: start,
+          endOffset: end,
+          box: e.box,
+          polygon: e.polygon,
+        ),
+      );
     }
 
     return OcrResult(

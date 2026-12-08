@@ -63,7 +63,7 @@ class DocumentExporter {
         ..sort((a, b) => a.readingOrder.compareTo(b.readingOrder));
       for (final block in sorted) {
         if (skipNoise && block.isSkippableNoise) continue;
-        if (block.type == 'title') {
+        if (_isTitleType(block.type)) {
           buf.writeln('## ${block.text.trim()}\n');
         } else if (block.type == 'formula' &&
             block.latex != null &&
@@ -102,7 +102,7 @@ class DocumentExporter {
           ..sort((a, b) => a.readingOrder.compareTo(b.readingOrder));
         for (final block in sorted) {
           if (skipNoise && block.isSkippableNoise) continue;
-          if (block.type == 'title') {
+          if (_isTitleType(block.type)) {
             buf.writeln('<h2>${_escapeHtml(block.text.trim())}</h2>');
           } else if (block.type == 'table' &&
               block.html != null &&
@@ -122,6 +122,11 @@ class DocumentExporter {
     buf.writeln('</body></html>');
     return buf.toString();
   }
+
+  /// PP-DocLayout title classes (`doc_title`, `paragraph_title`); plain
+  /// `title` is accepted for hand-built/legacy blocks.
+  static bool _isTitleType(String type) =>
+      type == 'title' || type == 'doc_title' || type == 'paragraph_title';
 
   static String _escapeHtml(String input) => input
       .replaceAll('&', '&amp;')

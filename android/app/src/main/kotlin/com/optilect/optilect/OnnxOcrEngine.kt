@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.RectF
+import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
@@ -14,6 +15,7 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.ArrayDeque
 import kotlin.math.ceil
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -199,7 +201,12 @@ class OnnxOcrEngine {
                     layoutPath.absolutePath,
                     createCpuOptions(threads),
                 )
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(
+                    "OnnxOcrEngine",
+                    "Failed to load layout model ${layoutPath.name}; continuing without layout",
+                    e,
+                )
                 layoutSession = null
             }
         }
@@ -480,8 +487,11 @@ class OnnxOcrEngine {
                     }
                 }
             }
-            return sortLayoutReadingOrder(boxes)
-        } catch (_: Exception) {
+            val sorted = sortLayoutReadingOrder(boxes)
+            Log.d("OnnxOcrEngine", "layout blocks detected: ${sorted.size}")
+            return sorted
+        } catch (e: Exception) {
+            Log.w("OnnxOcrEngine", "Layout detection failed; continuing without layout", e)
             return emptyList()
         } finally {
             if (resized != bitmap) resized.recycle()
@@ -489,44 +499,14 @@ class OnnxOcrEngine {
     }
 
     /** XY-cut reading-order sort for layout boxes (mirrors line sorting). */
-    private fun sortLayoutReadingOrder(boxes: List<LayoutBox>, depth: Int = 0): List<LayoutBox> {
-        if (boxes.size <= 1 || depth > 8) {
-            return boxes.sortedWith(
-                compareBy<LayoutBox> { (it.box.top * 50f).roundToInt() }.thenBy { it.box.left },
-            )
-        }
-
-        val byTop = boxes.sortedBy { it.box.top }
-        var maxYBottom = byTop[0].box.bottom
-        for (i in 1 until byTop.size) {
-            if (byTop[i].box.top - maxYBottom > 0.015f) {
-                val upper = sortLayoutReadingOrder(byTop.subList(0, i), depth + 1)
-                val lower = sortLayoutReadingOrder(byTop.subList(i, byTop.size), depth + 1)
-                return upper + lower
-            }
-            maxYBottom = max(maxYBottom, byTop[i].box.bottom)
-        }
-
-        val byLeft = boxes.sortedBy { it.box.left }
-        var maxXRight = byLeft[0].box.right
-        for (i in 1 until byLeft.size) {
-            if (byLeft[i].box.left - maxXRight > 0.025f) {
-                val leftCol = sortLayoutReadingOrder(byLeft.subList(0, i), depth + 1)
-                val rightCol = sortLayoutReadingOrder(byLeft.subList(i, byLeft.size), depth + 1)
-                return leftCol + rightCol
-            }
-            maxXRight = max(maxXRight, byLeft[i].box.right)
-        }
-
-        return boxes.sortedWith(
-            compareBy<LayoutBox> { (it.box.top * 50f).roundToInt() }.thenBy { it.box.left },
-        )
-    }
+    private fun sortLayoutReadingOrder(boxes: List<LayoutBox>, depth: Int = 0): List<LayoutBox> =
+        sortByXYCut(boxes, { it.box }, depth)
 
     /**
      * Index of the layout block owning [lineBox]: the smallest block
      * containing the line center, else the block with the greatest overlap
-     * (>= 50% of the line area, smallest block on ties), else -1.
+     * (>= 50% of the line area, smallest block on ties), else the nearest
+     * block within a small center-to-rect margin (gutter fragments), else -1.
      */
     private fun assignLayoutBlock(lineBox: RectF, blocks: List<LayoutBox>): Int {
         if (blocks.isEmpty()) return -1
@@ -563,7 +543,33 @@ class OnnxOcrEngine {
                 bestOverlap = idx
             }
         }
-        return bestOverlap
+        if (bestOverlap >= 0) return bestOverlap
+
+        // Nearest block by center-to-rect distance (fragments sitting just
+        // outside a block edge, e.g. in the column gutter). The threshold
+        // keeps genuinely outside lines (page numbers, stray marks)
+        // unassigned instead of forcing them into a distant block.
+        var nearest = -1
+        var bestDist = 0.05f
+        for ((idx, block) in blocks.withIndex()) {
+            val bb = block.box
+            val dx = when {
+                cx < bb.left -> bb.left - cx
+                cx > bb.right -> cx - bb.right
+                else -> 0f
+            }
+            val dy = when {
+                cy < bb.top -> bb.top - cy
+                cy > bb.bottom -> cy - bb.bottom
+                else -> 0f
+            }
+            val dist = hypot(dx, dy)
+            if (dist < bestDist) {
+                bestDist = dist
+                nearest = idx
+            }
+        }
+        return nearest
     }
 
     private class DetectedLine(
@@ -661,41 +667,70 @@ class OnnxOcrEngine {
     }
 
     /**
-     * Recursive XY-cut reading-order sort: splits along horizontal whitespace gaps
-     * first (paragraphs/sections), then vertical column gaps (multi-column pages),
-     * falling back to top-to-bottom / left-to-right within each leaf block.
+     * Recursive XY-cut reading-order sort shared by detector lines and
+     * layout blocks. At each level the widest whitespace gap wins
+     * (horizontal >= 0.015 normalized Y, vertical >= 0.025 normalized X).
+     * Boxes spanning >60% of the width (or >25% of the height) are excluded
+     * from gap accumulation so a single wide/tall box — a merged
+     * cross-column line, a full-width header — cannot bridge the gutter
+     * and defeat the column cut. Falls back to top-to-bottom /
+     * left-to-right within each leaf block.
      */
-    private fun sortReadingOrderXYCut(lines: List<DetectedLine>, depth: Int = 0): List<DetectedLine> {
-        if (lines.size <= 1 || depth > 8) {
-            return lines.sortedWith(compareBy<DetectedLine> { (it.box.top * 50f).roundToInt() }.thenBy { it.box.left })
-        }
+    private fun <T> sortByXYCut(items: List<T>, boxOf: (T) -> RectF, depth: Int = 0): List<T> {
+        fun fallback(list: List<T>): List<T> = list.sortedWith(
+            compareBy<T> { (boxOf(it).top * 50f).roundToInt() }.thenBy { boxOf(it).left },
+        )
+        if (items.size <= 1 || depth > 8) return fallback(items)
 
-        // Try horizontal cut (find vertical gap >= 0.015 in normalized Y).
-        val byTop = lines.sortedBy { it.box.top }
-        var maxYBottom = byTop[0].box.bottom
-        for (i in 1 until byTop.size) {
-            if (byTop[i].box.top - maxYBottom > 0.015f) {
-                val upper = sortReadingOrderXYCut(byTop.subList(0, i), depth + 1)
-                val lower = sortReadingOrderXYCut(byTop.subList(i, byTop.size), depth + 1)
-                return upper + lower
+        // Widest horizontal gap (split upper/lower along Y).
+        val byTop = items.sortedBy { boxOf(it).top }
+        var bestHGap = 0f
+        var bestHSplit = -1
+        var maxBottom = Float.NEGATIVE_INFINITY
+        for (i in byTop.indices) {
+            val b = boxOf(byTop[i])
+            if (i > 0 && maxBottom != Float.NEGATIVE_INFINITY) {
+                val gap = b.top - maxBottom
+                if (gap > bestHGap) {
+                    bestHGap = gap
+                    bestHSplit = i
+                }
             }
-            maxYBottom = max(maxYBottom, byTop[i].box.bottom)
+            if (b.bottom - b.top <= 0.25f) maxBottom = max(maxBottom, b.bottom)
         }
 
-        // Try vertical cut (find horizontal column gap >= 0.025 in normalized X).
-        val byLeft = lines.sortedBy { it.box.left }
-        var maxXRight = byLeft[0].box.right
-        for (i in 1 until byLeft.size) {
-            if (byLeft[i].box.left - maxXRight > 0.025f) {
-                val leftCol = sortReadingOrderXYCut(byLeft.subList(0, i), depth + 1)
-                val rightCol = sortReadingOrderXYCut(byLeft.subList(i, byLeft.size), depth + 1)
-                return leftCol + rightCol
+        // Widest vertical gap (split left/right along X).
+        val byLeft = items.sortedBy { boxOf(it).left }
+        var bestVGap = 0f
+        var bestVSplit = -1
+        var maxRight = Float.NEGATIVE_INFINITY
+        for (i in byLeft.indices) {
+            val b = boxOf(byLeft[i])
+            if (i > 0 && maxRight != Float.NEGATIVE_INFINITY) {
+                val gap = b.left - maxRight
+                if (gap > bestVGap) {
+                    bestVGap = gap
+                    bestVSplit = i
+                }
             }
-            maxXRight = max(maxXRight, byLeft[i].box.right)
+            if (b.right - b.left <= 0.60f) maxRight = max(maxRight, b.right)
         }
 
-        return lines.sortedWith(compareBy<DetectedLine> { (it.box.top * 50f).roundToInt() }.thenBy { it.box.left })
+        val splitH = bestHSplit > 0 && bestHGap > 0.015f
+        val splitV = bestVSplit > 0 && bestVGap > 0.025f
+        return when {
+            splitH && (!splitV || bestHGap >= bestVGap) ->
+                sortByXYCut(byTop.subList(0, bestHSplit), boxOf, depth + 1) +
+                    sortByXYCut(byTop.subList(bestHSplit, byTop.size), boxOf, depth + 1)
+            splitV ->
+                sortByXYCut(byLeft.subList(0, bestVSplit), boxOf, depth + 1) +
+                    sortByXYCut(byLeft.subList(bestVSplit, byLeft.size), boxOf, depth + 1)
+            else -> fallback(items)
+        }
     }
+
+    private fun sortReadingOrderXYCut(lines: List<DetectedLine>, depth: Int = 0): List<DetectedLine> =
+        sortByXYCut(lines, { it.box }, depth)
 
     private fun detectLines(det: OrtSession, bitmap: Bitmap, cfg: PackConfig): List<DetectedLine> {
         val srcW = bitmap.width
