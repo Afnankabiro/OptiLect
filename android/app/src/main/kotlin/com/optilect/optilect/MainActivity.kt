@@ -9,8 +9,10 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -26,6 +28,7 @@ import kotlin.math.roundToInt
 class MainActivity : FlutterActivity() {
     companion object {
         private const val REQ_SAF_IMAGES = 9042
+        private const val REQ_SAF_PDFS = 9043
     }
 
     private val executor = Executors.newSingleThreadExecutor()
@@ -102,9 +105,13 @@ class MainActivity : FlutterActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             "com.optilect/saf_picker",
         ).setMethodCallHandler { call, result ->
-            if (call.method != "pickImages") {
-                result.notImplemented()
-                return@setMethodCallHandler
+            val (mimeType, requestCode) = when (call.method) {
+                "pickImages" -> "image/*" to REQ_SAF_IMAGES
+                "pickPdfs" -> "application/pdf" to REQ_SAF_PDFS
+                else -> {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
             }
             if (pendingSafResult != null) {
                 result.error("BUSY", "Picker already active", null)
@@ -113,17 +120,17 @@ class MainActivity : FlutterActivity() {
             pendingSafResult = result
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
-                type = "image/*"
+                type = mimeType
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             }
-            startActivityForResult(intent, REQ_SAF_IMAGES)
+            startActivityForResult(intent, requestCode)
         }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_SAF_IMAGES) return
+        if (requestCode != REQ_SAF_IMAGES && requestCode != REQ_SAF_PDFS) return
         val result = pendingSafResult ?: return
         pendingSafResult = null
 
@@ -148,19 +155,78 @@ class MainActivity : FlutterActivity() {
             val paths = mutableListOf<String>()
             for (uri in uris) {
                 try {
-                    val outFile = File(cacheDir, "saf_${UUID.randomUUID()}.jpg")
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        FileOutputStream(outFile).use { output -> input.copyTo(output) }
-                    }
-                    if (outFile.exists() && outFile.length() > 0) {
-                        paths.add(outFile.absolutePath)
+                    if (requestCode == REQ_SAF_PDFS) {
+                        paths.addAll(renderPdfUriToImages(uri))
+                    } else {
+                        val outFile = File(cacheDir, "saf_${UUID.randomUUID()}.jpg")
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                        }
+                        if (outFile.exists() && outFile.length() > 0) {
+                            paths.add(outFile.absolutePath)
+                        }
                     }
                 } catch (_: Exception) {
-                    // Skip unreadable URI.
+                    // Skip unreadable URI or corrupted PDF.
                 }
             }
             runOnUiThread { result.success(paths) }
         }
+    }
+
+    private fun renderPdfUriToImages(uri: Uri): List<String> {
+        val tempPdf = File(cacheDir, "saf_src_${UUID.randomUUID()}.pdf")
+        val pagePaths = mutableListOf<String>()
+        try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tempPdf).use { output -> input.copyTo(output) }
+            }
+            if (!tempPdf.exists() || tempPdf.length() == 0L) {
+                return pagePaths
+            }
+            ParcelFileDescriptor.open(tempPdf, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                val renderer = PdfRenderer(pfd)
+                try {
+                    val maxDim = 2000
+                    for (i in 0 until renderer.pageCount) {
+                        val page = renderer.openPage(i)
+                        try {
+                            val longest = max(page.width, page.height).coerceAtLeast(1)
+                            val scale = (maxDim.toFloat() / longest.toFloat()).coerceIn(1.0f, 3.0f)
+                            val width = (page.width * scale).roundToInt().coerceAtLeast(1)
+                            val height = (page.height * scale).roundToInt().coerceAtLeast(1)
+
+                            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                            try {
+                                bitmap.eraseColor(Color.WHITE)
+                                page.render(
+                                    bitmap,
+                                    null,
+                                    null,
+                                    PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY,
+                                )
+                                val outFile = File(cacheDir, "saf_pdf_${UUID.randomUUID()}.jpg")
+                                FileOutputStream(outFile).use { out ->
+                                    bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                                }
+                                if (outFile.exists() && outFile.length() > 0L) {
+                                    pagePaths.add(outFile.absolutePath)
+                                }
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        } finally {
+                            page.close()
+                        }
+                    }
+                } finally {
+                    renderer.close()
+                }
+            }
+        } finally {
+            tempPdf.delete()
+        }
+        return pagePaths
     }
 
     private fun processImageNative(

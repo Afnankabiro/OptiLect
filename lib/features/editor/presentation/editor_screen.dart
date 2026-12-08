@@ -2,14 +2,13 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:uuid/uuid.dart';
 
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/models/scan_project.dart';
 import '../../../core/services/scan_storage_service.dart';
+import '../../capture/data/page_import_service.dart';
 import '../../library/presentation/scan_library_controller.dart';
 import '../../ocr/data/ocr_service.dart';
 import '../data/image_processor.dart';
@@ -60,35 +59,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     });
   }
 
-  static const _safChannel = MethodChannel('com.optilect/saf_picker');
-
   Future<void> _addMorePages() async {
     final project = _project;
     if (project == null || _processing) return;
 
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.camera_alt_outlined),
-              title: const Text('Camera'),
-              onTap: () => Navigator.pop(ctx, 'camera'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('Add images from Files (SAF)'),
-              onTap: () => Navigator.pop(ctx, 'saf'),
-            ),
-          ],
-        ),
-      ),
-    );
+    final choice = await showImportSourceSheet(context);
     if (!mounted || choice == null) return;
 
-    if (choice == 'camera') {
+    if (choice == ImportSource.camera) {
       // Persist any in-progress crop/blackout edits before opening camera.
       final updated = project.copyWith(
         updatedAt: DateTime.now(),
@@ -98,44 +76,28 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       if (mounted) {
         context.go('/camera?scanId=${project.id}');
       }
-    } else if (choice == 'saf') {
-      await _addImagesFromSaf(project);
+    } else {
+      await _addPagesFromSaf(project, choice);
     }
   }
 
-  Future<void> _addImagesFromSaf(ScanProject project) async {
-    try {
-      final picked = await _safChannel.invokeMethod<List<dynamic>>('pickImages');
-      if (!mounted || picked == null || picked.isEmpty) return;
+  Future<void> _addPagesFromSaf(ScanProject project, ImportSource source) async {
+    setState(() {
+      _processing = true;
+      _statusText = source == ImportSource.safPdf
+          ? 'Importing PDF pages...'
+          : 'Importing images...';
+    });
 
-      const uuid = Uuid();
+    try {
       final storage = ref.read(scanStorageServiceProvider);
       final dir = await storage.projectDir(project.id);
-      final newPages = <ScanPage>[];
       final startIdx = _pages.length;
-
-      for (var i = 0; i < picked.length; i++) {
-        final srcPath = picked[i] as String?;
-        if (srcPath == null) continue;
-        final srcFile = File(srcPath);
-        if (!await srcFile.exists()) continue;
-
-        final pageId = uuid.v4();
-        final dstPath = '${dir.path}/page_${pageId}_orig.jpg';
-        await srcFile.copy(dstPath);
-        try {
-          await srcFile.delete();
-        } catch (_) {}
-
-        newPages.add(
-          ScanPage(
-            id: pageId,
-            pageIndex: startIdx + newPages.length,
-            originalImagePath: dstPath,
-            cropRect: NormalizedRect.full,
-          ),
-        );
-      }
+      final newPages = await PageImportService.importFromSaf(
+        source: source,
+        projectDir: dir,
+        startIndex: startIdx,
+      );
 
       if (newPages.isEmpty) return;
       final merged = [..._pages, ...newPages];
@@ -154,9 +116,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to import images: $e')),
+          SnackBar(content: Text('Failed to import files: $e')),
         );
       }
+    } finally {
+      if (mounted) setState(() => _processing = false);
     }
   }
 

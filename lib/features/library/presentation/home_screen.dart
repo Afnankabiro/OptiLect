@@ -3,9 +3,13 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../../core/l10n/app_localizations.dart';
 import '../../../core/models/scan_project.dart';
+import '../../../core/services/preferences_service.dart';
+import '../../../core/services/scan_storage_service.dart';
+import '../../capture/data/page_import_service.dart';
 import 'scan_library_controller.dart';
 
 class HomeScreen extends ConsumerWidget {
@@ -72,7 +76,7 @@ class HomeScreen extends ConsumerWidget {
       ),
       floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
       floatingActionButton: FloatingActionButton(
-        onPressed: () => context.push('/camera'),
+        onPressed: () => _onAddPressed(context, ref),
         child: const Icon(Icons.add),
       ),
       bottomNavigationBar: BottomAppBar(
@@ -90,6 +94,72 @@ class HomeScreen extends ConsumerWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _onAddPressed(BuildContext context, WidgetRef ref) async {
+    final choice = await showImportSourceSheet(context);
+    if (!context.mounted || choice == null) return;
+
+    if (choice == ImportSource.camera) {
+      context.push('/camera');
+      return;
+    }
+
+    final scanId = const Uuid().v4();
+    final storage = ref.read(scanStorageServiceProvider);
+    final dir = await storage.projectDir(scanId);
+    if (!context.mounted) return;
+
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(child: CircularProgressIndicator()),
+    );
+
+    try {
+      final newPages = await PageImportService.importFromSaf(
+        source: choice,
+        projectDir: dir,
+        startIndex: 0,
+      );
+
+      if (context.mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+
+      if (newPages.isEmpty) {
+        try {
+          if (await dir.exists() && await dir.list().isEmpty) {
+            await dir.delete();
+          }
+        } catch (_) {}
+        return;
+      }
+
+      final now = DateTime.now();
+      final ocrLang = ref.read(preferencesServiceProvider).ocrLanguage;
+      final project = ScanProject(
+        id: scanId,
+        title:
+            'Scan ${now.month}/${now.day} ${now.hour}:${now.minute.toString().padLeft(2, '0')}',
+        createdAt: now,
+        updatedAt: now,
+        ocrLanguage: ocrLang,
+        pages: newPages,
+      );
+
+      await ref.read(scanLibraryProvider.notifier).saveProject(project);
+      if (context.mounted) {
+        context.go('/editor/$scanId?page=0');
+      }
+    } catch (e) {
+      if (context.mounted) {
+        Navigator.of(context, rootNavigator: true).maybePop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to import files: $e')),
+        );
+      }
+    }
   }
 
   Future<void> _showRenameDialog(
