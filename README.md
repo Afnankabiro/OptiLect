@@ -36,7 +36,7 @@ Go to [Releases](https://github.com/Afnankabiro/OptiLect/releases) to download t
 * **Text-to-Speech:** `flutter_tts` (Android `TextToSpeech`)
 * **Storage & Preferences:** `path_provider`, `shared_preferences`
 
-See [architecture.md](architecture.md) for the full screen map, data model, and design details.
+See [architecture.md](architecture.md) for the full screen map, data model, and design details, and [roadmap.md](roadmap.md) for the OCR, layout, math, and multi-language roadmap.
 
 ---
 
