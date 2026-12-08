@@ -5,6 +5,7 @@ import '../../../core/l10n/app_localizations.dart';
 import '../../../core/services/preferences_service.dart';
 import '../../../core/services/tts_service.dart';
 import '../../ocr/data/ocr_model_manager.dart';
+import '../../ocr/data/ocr_pack_manifest.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -18,6 +19,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     'ben+eng': 'Bangla + English (ben+eng)',
     'ben': 'Bangla (ben)',
     'eng': 'English (eng)',
+    'hin': 'Hindi (hin)',
+    'ara': 'Arabic (ara)',
+    'urd': 'Urdu (urd)',
+    'tam': 'Tamil (tam)',
+    'fra': 'French (fra)',
+    'spa': 'Spanish (spa)',
+    'deu': 'German (deu)',
   };
 
   late String _ocrLang;
@@ -27,8 +35,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Map<String, bool> _downloadedModels = {};
   final Map<String, double?> _downloadProgress = {};
-  bool _onnxReady = false;
-  double? _onnxProgress;
+  final Map<String, bool> _packReady = {};
+  final Map<String, double?> _packProgress = {};
 
   @override
   void initState() {
@@ -44,43 +52,58 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<void> _refreshModelStatus() async {
     final manager = ref.read(ocrModelManagerProvider);
     final status = await manager.getDownloadedStatus();
-    final onnx = await manager.isOnnxReady();
+    final packStatus = <String, bool>{};
+    for (final entry in OcrModelManager.builtInCatalog) {
+      final id = entry.manifest.id;
+      packStatus[id] = id == OcrModelManager.defaultBanglaPackId
+          ? await manager.isOnnxReady()
+          : await manager.isPackReady(id);
+    }
     if (mounted) {
       setState(() {
         _downloadedModels = status;
-        _onnxReady = onnx;
+        _packReady
+          ..clear()
+          ..addAll(packStatus);
       });
     }
   }
 
-  Future<void> _downloadOnnx() async {
-    if (_onnxProgress != null) return;
-    setState(() => _onnxProgress = 0.0);
+  Future<void> _downloadPack(OcrPackCatalogEntry entry) async {
+    final id = entry.manifest.id;
+    if (_packProgress[id] != null) return;
+    setState(() => _packProgress[id] = 0.0);
     try {
-      await ref.read(ocrModelManagerProvider).downloadOnnxModels(
+      await ref.read(ocrModelManagerProvider).downloadPack(
+        entry,
         onProgress: (p) {
-          if (mounted) setState(() => _onnxProgress = p);
+          if (mounted) setState(() => _packProgress[id] = p);
         },
       );
       await _refreshModelStatus();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Downloaded ONNX GPU OCR models.')),
+          SnackBar(content: Text('Downloaded ${entry.manifest.name}.')),
         );
       }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('ONNX model download failed: $e')),
+          SnackBar(content: Text('ONNX pack download failed: $e')),
         );
       }
     } finally {
-      if (mounted) setState(() => _onnxProgress = null);
+      if (mounted) setState(() => _packProgress.remove(id));
     }
   }
 
-  Future<void> _deleteOnnx() async {
-    await ref.read(ocrModelManagerProvider).deleteOnnxModels();
+  Future<void> _deletePack(String id) async {
+    final manager = ref.read(ocrModelManagerProvider);
+    if (id == OcrModelManager.defaultBanglaPackId) {
+      await manager.deleteOnnxModels();
+    } else {
+      await manager.deletePack(id);
+    }
     await _refreshModelStatus();
   }
 
@@ -265,30 +288,40 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               if (mounted) setState(() => _useOnnxGpu = val);
             },
           ),
-          ListTile(
-            contentPadding: const EdgeInsets.only(left: 56, right: 16),
-            title: const Text('ONNX Bangla + English Pack'),
-            subtitle: _onnxProgress != null
-                ? LinearProgressIndicator(
-                    value: _onnxProgress! > 0 ? _onnxProgress : null,
-                  )
-                : Text(_onnxReady ? 'Downloaded' : 'Not downloaded'),
-            trailing: _onnxProgress != null
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : _onnxReady
-                    ? IconButton(
-                        icon: const Icon(Icons.delete_outline),
-                        onPressed: _deleteOnnx,
-                      )
-                    : IconButton(
-                        icon: const Icon(Icons.download),
-                        onPressed: _downloadOnnx,
-                      ),
-          ),
+          ...OcrModelManager.builtInCatalog.map((entry) {
+            final id = entry.manifest.id;
+            final ready = _packReady[id] ?? false;
+            final progress = _packProgress[id];
+
+            return ListTile(
+              contentPadding: const EdgeInsets.only(left: 56, right: 16),
+              title: Text(entry.manifest.name),
+              subtitle: progress != null
+                  ? LinearProgressIndicator(
+                      value: progress > 0 ? progress : null,
+                    )
+                  : Text(
+                      ready
+                          ? 'Downloaded (v${entry.manifest.version})'
+                          : 'Not downloaded',
+                    ),
+              trailing: progress != null
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : ready
+                      ? IconButton(
+                          icon: const Icon(Icons.delete_outline),
+                          onPressed: () => _deletePack(id),
+                        )
+                      : IconButton(
+                          icon: const Icon(Icons.download),
+                          onPressed: () => _downloadPack(entry),
+                        ),
+            );
+          }),
           const Divider(),
           ListTile(
             leading: const Icon(Icons.record_voice_over),

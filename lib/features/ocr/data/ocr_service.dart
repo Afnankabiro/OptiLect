@@ -9,9 +9,13 @@ import 'package:tesseract_ocr/tesseract_ocr.dart';
 
 import '../../../core/models/scan_project.dart';
 import '../../../core/services/preferences_service.dart';
+import 'ocr_model_manager.dart';
 
 final ocrServiceProvider = Provider<OcrService>((ref) {
-  return OcrService(ref.read(preferencesServiceProvider));
+  return OcrService(
+    ref.read(preferencesServiceProvider),
+    modelManager: ref.read(ocrModelManagerProvider),
+  );
 });
 
 class OcrResult {
@@ -153,12 +157,14 @@ class HocrParser {
 /// Runs offline OCR on processed page images (ONNX Runtime NNAPI when enabled,
 /// falling back to Tesseract).
 class OcrService {
-  OcrService(this._prefs);
+  OcrService(this._prefs, {OcrModelManager? modelManager})
+      : _modelManager = modelManager ?? OcrModelManager();
 
   static const MethodChannel _channel = MethodChannel('tesseract_ocr');
   static const MethodChannel _onnxChannel =
       MethodChannel('com.optilect/onnx_ocr');
   final PreferencesService _prefs;
+  final OcrModelManager _modelManager;
 
   static OcrResult buildResultFromOnnxLines(List<dynamic> rawLines) {
     final lines = <OcrLine>[];
@@ -211,14 +217,9 @@ class OcrService {
     return OcrResult(text: buffer.toString(), lines: lines);
   }
 
-  Future<String?> _resolveOnnxDir() async {
+  Future<String?> _resolveOnnxDir(String language) async {
     if (!_prefs.useOnnxGpuOcr || !Platform.isAndroid) return null;
-    final docs = await getApplicationDocumentsDirectory();
-    final dir = '${docs.path}/onnx_models';
-    for (final f in ['det.onnx', 'rec.onnx', 'bn_dict.txt']) {
-      if (!await File('$dir/$f').exists()) return null;
-    }
-    return dir;
+    return _modelManager.resolveOnnxPackDir(language);
   }
 
   Future<String?> _resolveBestTessDataParent(String language) async {
@@ -238,7 +239,7 @@ class OcrService {
     String imagePath, {
     required String language,
   }) async {
-    final onnxDir = await _resolveOnnxDir();
+    final onnxDir = await _resolveOnnxDir(language);
     if (onnxDir != null) {
       try {
         final rawLines = await _onnxChannel.invokeMethod<List<dynamic>>(

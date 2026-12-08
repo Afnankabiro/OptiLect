@@ -5,7 +5,9 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.graphics.RectF
+import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -21,27 +23,84 @@ import kotlin.math.roundToInt
  * with Android NNAPI (GPU/NPU) acceleration when available.
  */
 class OnnxOcrEngine {
+    private data class PackConfig(
+        val detFile: String = "det.onnx",
+        val recFile: String = "rec.onnx",
+        val dictFile: String = "bn_dict.txt",
+        val docOriFile: String? = null,
+        val textlineOriFile: String? = null,
+        val recInputHeight: Int = 64,
+        val recMaxWidth: Int = 1024,
+        val recMean: FloatArray = floatArrayOf(0.485f, 0.456f, 0.406f),
+        val recInvStd: FloatArray = floatArrayOf(1f / 0.229f, 1f / 0.224f, 1f / 0.225f),
+        val spaceAtEnd: Boolean = true,
+        val useBanglaCleanup: Boolean = true,
+        val detMaxSide: Int = 1280,
+        val detMean: FloatArray = floatArrayOf(0.485f, 0.456f, 0.406f),
+        val detInvStd: FloatArray = floatArrayOf(1f / 0.229f, 1f / 0.224f, 1f / 0.225f),
+    )
+
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
     private var detSession: OrtSession? = null
     private var recSession: OrtSession? = null
+    private var docOriSession: OrtSession? = null
+    private var textlineOriSession: OrtSession? = null
     private var dictionary: List<String> = emptyList()
+    private var packConfig: PackConfig = PackConfig()
     private var loadedDir: String? = null
 
-    private fun ensureLoaded(modelDir: String) {
-        if (loadedDir == modelDir && detSession != null && recSession != null) {
-            return
-        }
-        close()
+    private fun parsePackConfig(modelDir: String): PackConfig {
+        val manifestFile = File(modelDir, "manifest.json")
+        if (!manifestFile.exists()) return PackConfig()
+        return try {
+            val json = JSONObject(manifestFile.readText(Charsets.UTF_8))
+            val files = json.optJSONObject("files")
+            val rec = json.optJSONObject("recConfig")
+            val det = json.optJSONObject("detConfig")
 
-        val detFile = File(modelDir, "det.onnx")
-        val recFile = File(modelDir, "rec.onnx")
-        val dictFile = File(modelDir, "bn_dict.txt")
-        require(detFile.exists() && recFile.exists() && dictFile.exists()) {
-            "Missing ONNX model files in $modelDir"
-        }
+            fun parseFloats(arr: org.json.JSONArray?, fallback: FloatArray): FloatArray {
+                if (arr == null || arr.length() != 3) return fallback
+                return floatArrayOf(
+                    arr.optDouble(0, fallback[0].toDouble()).toFloat(),
+                    arr.optDouble(1, fallback[1].toDouble()).toFloat(),
+                    arr.optDouble(2, fallback[2].toDouble()).toFloat(),
+                )
+            }
 
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
-        val recOpts = OrtSession.SessionOptions().apply {
+            fun toInvStd(std: FloatArray): FloatArray = floatArrayOf(
+                1f / max(1e-6f, std[0]),
+                1f / max(1e-6f, std[1]),
+                1f / max(1e-6f, std[2]),
+            )
+
+            val recMean = parseFloats(rec?.optJSONArray("mean"), floatArrayOf(0.485f, 0.456f, 0.406f))
+            val recStd = parseFloats(rec?.optJSONArray("std"), floatArrayOf(0.229f, 0.224f, 0.225f))
+            val detMean = parseFloats(det?.optJSONArray("mean"), floatArrayOf(0.485f, 0.456f, 0.406f))
+            val detStd = parseFloats(det?.optJSONArray("std"), floatArrayOf(0.229f, 0.224f, 0.225f))
+
+            PackConfig(
+                detFile = files?.optString("det", "det.onnx")?.ifEmpty { "det.onnx" } ?: "det.onnx",
+                recFile = files?.optString("rec", "rec.onnx")?.ifEmpty { "rec.onnx" } ?: "rec.onnx",
+                dictFile = files?.optString("dict", "bn_dict.txt")?.ifEmpty { "bn_dict.txt" } ?: "bn_dict.txt",
+                docOriFile = files?.optString("docOri")?.ifEmpty { null },
+                textlineOriFile = files?.optString("textlineOri")?.ifEmpty { null },
+                recInputHeight = rec?.optInt("inputHeight", 64) ?: 64,
+                recMaxWidth = rec?.optInt("maxWidth", 1024) ?: 1024,
+                recMean = recMean,
+                recInvStd = toInvStd(recStd),
+                spaceAtEnd = rec?.optBoolean("spaceAtEnd", true) ?: true,
+                useBanglaCleanup = rec?.optBoolean("useBanglaCleanup", true) ?: true,
+                detMaxSide = det?.optInt("maxSide", 1280) ?: 1280,
+                detMean = detMean,
+                detInvStd = toInvStd(detStd),
+            )
+        } catch (_: Exception) {
+            PackConfig()
+        }
+    }
+
+    private fun createCpuOptions(threads: Int): OrtSession.SessionOptions {
+        return OrtSession.SessionOptions().apply {
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             setIntraOpNumThreads(threads)
             setInterOpNumThreads(1)
@@ -51,6 +110,24 @@ class OnnxOcrEngine {
                 // Fall back to default CPU execution if XNNPACK is unavailable.
             }
         }
+    }
+
+    private fun ensureLoaded(modelDir: String) {
+        if (loadedDir == modelDir && detSession != null && recSession != null) {
+            return
+        }
+        close()
+
+        val cfg = parsePackConfig(modelDir)
+        val detFile = File(modelDir, cfg.detFile)
+        val recFile = File(modelDir, cfg.recFile)
+        val dictFile = File(modelDir, cfg.dictFile)
+        require(detFile.exists() && recFile.exists() && dictFile.exists()) {
+            "Missing ONNX model files in $modelDir"
+        }
+
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+        val recOpts = createCpuOptions(threads)
         val detOpts = OrtSession.SessionOptions().apply {
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             setIntraOpNumThreads(threads)
@@ -68,20 +145,97 @@ class OnnxOcrEngine {
 
         detSession = env.createSession(detFile.absolutePath, detOpts)
         recSession = env.createSession(recFile.absolutePath, recOpts)
+
+        val docOriPath = cfg.docOriFile?.let { File(modelDir, it) }
+            ?: File(modelDir, "doc_ori.onnx").takeIf { it.exists() }
+        if (docOriPath != null && docOriPath.exists()) {
+            docOriSession = env.createSession(docOriPath.absolutePath, createCpuOptions(threads))
+        }
+
+        val lineOriPath = cfg.textlineOriFile?.let { File(modelDir, it) }
+            ?: File(modelDir, "textline_ori.onnx").takeIf { it.exists() }
+        if (lineOriPath != null && lineOriPath.exists()) {
+            textlineOriSession = env.createSession(lineOriPath.absolutePath, createCpuOptions(threads))
+        }
+
         dictionary = dictFile.readLines(Charsets.UTF_8).filter { it.isNotEmpty() }
+        packConfig = cfg
         loadedDir = modelDir
+    }
+
+    private fun rotateBitmap(src: Bitmap, degrees: Float): Bitmap {
+        if (degrees == 0f) return src
+        val matrix = Matrix().apply { postRotate(degrees) }
+        return Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+    }
+
+    private fun classifyOrientation(session: OrtSession, bitmap: Bitmap, targetW: Int, targetH: Int): Int {
+        val resized = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+        val pixels = IntArray(targetW * targetH)
+        resized.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
+        if (resized != bitmap) resized.recycle()
+
+        val planeSize = targetW * targetH
+        val arr = FloatArray(3 * planeSize)
+        val inv255 = 1f / 255f
+        for (i in 0 until planeSize) {
+            val c = pixels[i]
+            arr[i] = (((c shr 16) and 0xFF) * inv255 - 0.485f) / 0.229f
+            arr[planeSize + i] = (((c shr 8) and 0xFF) * inv255 - 0.456f) / 0.224f
+            arr[2 * planeSize + i] = ((c and 0xFF) * inv255 - 0.406f) / 0.225f
+        }
+        val buf = ByteBuffer.allocateDirect(arr.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply { put(arr); rewind() }
+
+        val inputName = session.inputNames.first()
+        val tensor = OnnxTensor.createTensor(env, buf, longArrayOf(1, 3, targetH.toLong(), targetW.toLong()))
+        return tensor.use { t ->
+            session.run(mapOf(inputName to t)).use { outputs ->
+                val outTensor = outputs[0] as OnnxTensor
+                val fb = outTensor.floatBuffer
+                var bestIdx = 0
+                var bestVal = Float.NEGATIVE_INFINITY
+                var idx = 0
+                while (fb.hasRemaining()) {
+                    val v = fb.get()
+                    if (v > bestVal) {
+                        bestVal = v
+                        bestIdx = idx
+                    }
+                    idx++
+                }
+                bestIdx
+            }
+        }
     }
 
     fun recognize(imagePath: String, modelDir: String): List<Map<String, Any>> {
         ensureLoaded(modelDir)
         val det = detSession!!
         val rec = recSession!!
+        val cfg = packConfig
 
-        val bitmap = BitmapFactory.decodeFile(imagePath)
+        val rawBitmap = BitmapFactory.decodeFile(imagePath)
             ?: throw IllegalStateException("Unable to decode image: $imagePath")
 
+        var bitmap = rawBitmap
+        docOriSession?.let { ori ->
+            val clsIdx = classifyOrientation(ori, rawBitmap, 224, 224)
+            val degrees = when (clsIdx) {
+                1 -> 270f
+                2 -> 180f
+                3 -> 90f
+                else -> 0f
+            }
+            if (degrees != 0f) {
+                bitmap = rotateBitmap(rawBitmap, degrees)
+            }
+        }
+
         try {
-            val lines = detectLines(det, bitmap)
+            val lines = detectLines(det, bitmap, cfg)
             if (lines.isEmpty()) return emptyList()
 
             val bmpW = bitmap.width
@@ -92,16 +246,23 @@ class OnnxOcrEngine {
 
             for ((idx, line) in lines.withIndex()) {
                 if (line.isCurved) {
-                    prepareDewarpedLine(idx, line, pagePixels, bmpW, bmpH)?.let { prepared.add(it) }
+                    prepareDewarpedLine(idx, line, pagePixels, bmpW, bmpH, cfg)?.let { prepared.add(it) }
                 } else {
                     val box = line.box
                     val left = (box.left * bmpW).roundToInt().coerceIn(0, bmpW - 1)
                     val top = (box.top * bmpH).roundToInt().coerceIn(0, bmpH - 1)
                     val right = (box.right * bmpW).roundToInt().coerceIn(left + 1, bmpW)
                     val bottom = (box.bottom * bmpH).roundToInt().coerceIn(top + 1, bmpH)
-                    val crop = Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
+                    var crop = Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
                     try {
-                        prepareFlatLine(idx, box, crop)?.let { prepared.add(it) }
+                        textlineOriSession?.let { lineOri ->
+                            if (classifyOrientation(lineOri, crop, 160, 80) == 1) {
+                                val rotated = rotateBitmap(crop, 180f)
+                                crop.recycle()
+                                crop = rotated
+                            }
+                        }
+                        prepareFlatLine(idx, box, crop, cfg)?.let { prepared.add(it) }
                     } finally {
                         crop.recycle()
                     }
@@ -115,7 +276,7 @@ class OnnxOcrEngine {
             val batchSize = 4
             for (start in byWidth.indices step batchSize) {
                 val batch = byWidth.subList(start, min(start + batchSize, byWidth.size))
-                val texts = recognizeBatch(rec, batch)
+                val texts = recognizeBatch(rec, batch, cfg)
                 for (i in batch.indices) {
                     decoded[batch[i].index] = texts[i]
                 }
@@ -142,7 +303,10 @@ class OnnxOcrEngine {
             }
             return results
         } finally {
-            bitmap.recycle()
+            if (bitmap != rawBitmap) {
+                bitmap.recycle()
+            }
+            rawBitmap.recycle()
         }
     }
 
@@ -240,10 +404,10 @@ class OnnxOcrEngine {
         return floatArrayOf(m[0][3].toFloat(), m[1][3].toFloat(), m[2][3].toFloat())
     }
 
-    private fun detectLines(det: OrtSession, bitmap: Bitmap): List<DetectedLine> {
+    private fun detectLines(det: OrtSession, bitmap: Bitmap, cfg: PackConfig): List<DetectedLine> {
         val srcW = bitmap.width
         val srcH = bitmap.height
-        val maxSide = 1280
+        val maxSide = cfg.detMaxSide
         val scale = min(1f, maxSide.toFloat() / max(srcW, srcH).toFloat())
         val targetW = max(32, (((srcW * scale) / 32f).roundToInt()) * 32)
         val targetH = max(32, (((srcH * scale) / 32f).roundToInt()) * 32)
@@ -255,12 +419,12 @@ class OnnxOcrEngine {
 
         val planeSize = targetW * targetH
         val arr = FloatArray(3 * planeSize)
-        val mean0 = 0.485f
-        val mean1 = 0.456f
-        val mean2 = 0.406f
-        val invStd0 = 1f / 0.229f
-        val invStd1 = 1f / 0.224f
-        val invStd2 = 1f / 0.225f
+        val mean0 = cfg.detMean[0]
+        val mean1 = cfg.detMean[1]
+        val mean2 = cfg.detMean[2]
+        val invStd0 = cfg.detInvStd[0]
+        val invStd1 = cfg.detInvStd[1]
+        val invStd2 = cfg.detInvStd[2]
         val inv255 = 1f / 255f
 
         for (i in 0 until planeSize) {
@@ -437,11 +601,11 @@ class OnnxOcrEngine {
         return darkFraction > 0.50f && meanLuma < 105.0
     }
 
-    private fun prepareFlatLine(index: Int, box: RectF, lineBitmap: Bitmap): PreparedLine? {
-        val targetH = 64
+    private fun prepareFlatLine(index: Int, box: RectF, lineBitmap: Bitmap, cfg: PackConfig): PreparedLine? {
+        val targetH = cfg.recInputHeight
         val targetW = (lineBitmap.width * targetH.toFloat() / max(1, lineBitmap.height))
             .roundToInt()
-            .coerceIn(16, 1024)
+            .coerceIn(16, cfg.recMaxWidth)
         val resized = Bitmap.createScaledBitmap(lineBitmap, targetW, targetH, true)
         val pixels = IntArray(targetW * targetH)
         resized.getPixels(pixels, 0, targetW, 0, 0, targetW, targetH)
@@ -449,12 +613,12 @@ class OnnxOcrEngine {
 
         val planeSize = targetW * targetH
         val arr = FloatArray(3 * planeSize)
-        val mean0 = 0.485f
-        val mean1 = 0.456f
-        val mean2 = 0.406f
-        val invStd0 = 1f / 0.229f
-        val invStd1 = 1f / 0.224f
-        val invStd2 = 1f / 0.225f
+        val mean0 = cfg.recMean[0]
+        val mean1 = cfg.recMean[1]
+        val mean2 = cfg.recMean[2]
+        val invStd0 = cfg.recInvStd[0]
+        val invStd1 = cfg.recInvStd[1]
+        val invStd2 = cfg.recInvStd[2]
         val inv255 = 1f / 255f
         var darkCount = 0
         var lumaSum = 0.0
@@ -480,24 +644,25 @@ class OnnxOcrEngine {
         pagePixels: IntArray,
         bmpW: Int,
         bmpH: Int,
+        cfg: PackConfig,
     ): PreparedLine? {
-        // Sample along the fitted curve y(u) = a*u^2 + b*u + c into a flat [3, 64, targetW]
-        // RGB tensor normalized with ImageNet mean/std.
-        val targetH = 64
+        // Sample along the fitted curve y(u) = a*u^2 + b*u + c into a flat [3, targetH, targetW]
+        // RGB tensor normalized with manifest mean/std.
+        val targetH = cfg.recInputHeight
         val linePxW = ((line.outMaxX - line.outMinX) * bmpW).roundToInt().coerceAtLeast(1)
         val linePxH = (2f * line.halfHNorm * bmpH).roundToInt().coerceAtLeast(1)
         val targetW = (linePxW * targetH.toFloat() / linePxH)
             .roundToInt()
-            .coerceIn(16, 1024)
+            .coerceIn(16, cfg.recMaxWidth)
 
         val planeSize = targetW * targetH
         val arr = FloatArray(3 * planeSize)
-        val mean0 = 0.485f
-        val mean1 = 0.456f
-        val mean2 = 0.406f
-        val invStd0 = 1f / 0.229f
-        val invStd1 = 1f / 0.224f
-        val invStd2 = 1f / 0.225f
+        val mean0 = cfg.recMean[0]
+        val mean1 = cfg.recMean[1]
+        val mean2 = cfg.recMean[2]
+        val invStd0 = cfg.recInvStd[0]
+        val invStd1 = cfg.recInvStd[1]
+        val invStd2 = cfg.recInvStd[2]
         val inv255 = 1f / 255f
 
         val fitSpan = max(1e-5f, line.fitMaxX - line.fitMinX)
@@ -554,8 +719,8 @@ class OnnxOcrEngine {
         return PreparedLine(index, line.box, targetW, arr)
     }
 
-    private fun recognizeBatch(rec: OrtSession, batch: List<PreparedLine>): List<String> {
-        val targetH = 64
+    private fun recognizeBatch(rec: OrtSession, batch: List<PreparedLine>, cfg: PackConfig): List<String> {
+        val targetH = cfg.recInputHeight
         val maxW = ((batch.maxOf { it.targetW } + 3) / 4) * 4
         val batchPlane = targetH * maxW
         val batchSampleSize = 3 * batchPlane
@@ -620,13 +785,14 @@ class OnnxOcrEngine {
                             val charIdx = bestIdx - 1
                             if (charIdx < dictionary.size) {
                                 sb.append(dictionary[charIdx])
-                            } else if (charIdx == dictionary.size) {
+                            } else if (cfg.spaceAtEnd && charIdx == dictionary.size) {
                                 sb.append(' ')
                             }
                         }
                         prevIdx = bestIdx
                     }
-                    out.add(cleanBanglaOcrText(sb.toString()))
+                    val rawText = sb.toString()
+                    out.add(if (cfg.useBanglaCleanup) cleanBanglaOcrText(rawText) else rawText.trim())
                 }
             }
         }
@@ -651,8 +817,12 @@ class OnnxOcrEngine {
     fun close() {
         detSession?.close()
         recSession?.close()
+        docOriSession?.close()
+        textlineOriSession?.close()
         detSession = null
         recSession = null
+        docOriSession = null
+        textlineOriSession = null
         loadedDir = null
     }
 }
