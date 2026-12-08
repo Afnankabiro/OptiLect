@@ -288,13 +288,24 @@ class OnnxOcrEngine {
         }
 
         try {
-            val lines = detectLines(det, bitmap, cfg)
-            if (lines.isEmpty()) return emptyList()
+            val rawLines = detectLines(det, bitmap, cfg)
+            if (rawLines.isEmpty()) return emptyList()
 
             // Optional PP-DocLayout analysis on the same (possibly rotated)
             // bitmap the line boxes are normalized against.
             val layoutBoxes =
                 if (layoutSession != null) detectLayoutBlocks(bitmap) else emptyList()
+
+            // DBNet sometimes merges same-row text from both columns into
+            // one wide detection (dense textbook pages). Splitting those at
+            // the layout gutter *before* recognition keeps each column's
+            // text separate; a post-hoc text split would be unreliable.
+            val lines = splitLinesAtLayoutGutter(rawLines, layoutBoxes)
+            Log.d(
+                "OnnxOcrEngine",
+                "detected=${rawLines.size} layout=${layoutBoxes.size} " +
+                    "linesAfterGutterSplit=${lines.size}",
+            )
 
             val bmpW = bitmap.width
             val bmpH = bitmap.height
@@ -570,6 +581,91 @@ class OnnxOcrEngine {
             }
         }
         return nearest
+    }
+
+    /**
+     * Splits flat detected lines that span a vertical gutter between two
+     * side-by-side layout blocks. The cut x is the midpoint of the widest
+     * horizontal gap between vertically-overlapping block pairs; both
+     * fragments must be at least 8% of page width. Curved lines, lines
+     * without layout blocks, and headers/footers/title-type blocks (which
+     * make poor gutter references) are left untouched.
+     */
+    private fun splitLinesAtLayoutGutter(
+        lines: List<DetectedLine>,
+        layoutBoxes: List<LayoutBox>,
+    ): List<DetectedLine> {
+        if (layoutBoxes.size < 2) return lines
+        val gutterRefs = layoutBoxes.filter {
+            val w = it.box.right - it.box.left
+            w in 0.08f..0.62f
+        }
+        if (gutterRefs.size < 2) return lines
+
+        var bestGap = -1f
+        var bestCutX = -1f
+        for (i in gutterRefs.indices) {
+            for (j in gutterRefs.indices) {
+                if (i == j) continue
+                val a = gutterRefs[i].box
+                val b = gutterRefs[j].box
+                if (b.left < a.right) continue // require b strictly right of a
+                val overlapT = max(a.top, b.top)
+                val overlapB = min(a.bottom, b.bottom)
+                if (overlapB <= overlapT) continue
+                val gap = b.left - a.right
+                if (gap > bestGap) {
+                    bestGap = gap
+                    bestCutX = (a.right + b.left) / 2f
+                }
+            }
+        }
+        if (bestCutX < 0f || bestGap < 0.005f) return lines
+
+        val out = ArrayList<DetectedLine>(lines.size)
+        for (line in lines) {
+            val box = line.box
+            val spansGutter = !line.isCurved &&
+                box.left < bestCutX - 0.08f &&
+                box.right > bestCutX + 0.08f
+            if (!spansGutter) {
+                out.add(line)
+                continue
+            }
+            val leftBox = RectF(box.left, box.top, bestCutX - 0.004f, box.bottom)
+            val rightBox = RectF(bestCutX + 0.004f, box.top, box.right, box.bottom)
+            // Rebuild curve-fit fields for the flat fragments (both are flat
+            // by construction here, since curved lines are excluded above).
+            out.add(
+                DetectedLine(
+                    box = leftBox,
+                    isCurved = false,
+                    fitMinX = leftBox.left,
+                    fitMaxX = leftBox.right,
+                    outMinX = leftBox.left,
+                    outMaxX = leftBox.right,
+                    a = 0f,
+                    b = 0f,
+                    c = (box.top + box.bottom) / 2f,
+                    halfHNorm = (box.bottom - box.top) / 2f,
+                ),
+            )
+            out.add(
+                DetectedLine(
+                    box = rightBox,
+                    isCurved = false,
+                    fitMinX = rightBox.left,
+                    fitMaxX = rightBox.right,
+                    outMinX = rightBox.left,
+                    outMaxX = rightBox.right,
+                    a = 0f,
+                    b = 0f,
+                    c = (box.top + box.bottom) / 2f,
+                    halfHNorm = (box.bottom - box.top) / 2f,
+                ),
+            )
+        }
+        return out
     }
 
     private class DetectedLine(

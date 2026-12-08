@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <!-- App-internal storage exposed read-only via FileProvider for sharing
-         inference logs / exported files with other apps. -->
+         inference logs / exported files with other apps. Flutter's
+         getApplicationDocumentsDirectory() resolves to filesDir/flutter
+         (app_flutter/), hence the explicit flutter/ root. -->
     <files-path name="app_files" path="." />
+    <files-path name="app_flutter" path="flutter/" />
     <cache-path name="app_cache" path="." />
     <external-files-path name="external_files" path="." />
+    <external-cache-path name="external_cache" path="." />
 </paths>
