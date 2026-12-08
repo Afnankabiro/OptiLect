@@ -399,11 +399,14 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
                   fit: StackFit.expand,
                   children: [
                     Image.file(File(displayImage), fit: BoxFit.fill),
-                    if (page.ocrLines.isNotEmpty || _activeOcrLine != null)
+                    if (page.ocrLines.isNotEmpty ||
+                        page.layoutBlocks.isNotEmpty ||
+                        _activeOcrLine != null)
                       CustomPaint(
                         painter: _LineHighlightPainter(
                           allLines: page.ocrLines,
                           activeLine: _activeOcrLine,
+                          layoutBlocks: page.layoutBlocks,
                         ),
                       ),
                   ],
@@ -557,14 +560,119 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   }
 }
 
+/// Pixel-space bounds of [line] as drawn by [_LineHighlightPainter]
+/// (polygon bounds, or the box inflated by the painter's 2px).
+Rect lineBoundsPx(OcrLine line, Size size) {
+  final poly = line.polygon;
+  if (poly != null && poly.length >= 3) {
+    var minX = double.infinity;
+    var minY = double.infinity;
+    var maxX = double.negativeInfinity;
+    var maxY = double.negativeInfinity;
+    for (final p in poly) {
+      minX = p.dx * size.width < minX ? p.dx * size.width : minX;
+      minY = p.dy * size.height < minY ? p.dy * size.height : minY;
+      maxX = p.dx * size.width > maxX ? p.dx * size.width : maxX;
+      maxY = p.dy * size.height > maxY ? p.dy * size.height : maxY;
+    }
+    return Rect.fromLTRB(minX, minY, maxX, maxY);
+  }
+  final box = line.box;
+  return Rect.fromLTWH(
+    box.left * size.width,
+    box.top * size.height,
+    box.width * size.width,
+    box.height * size.height,
+  ).inflate(2);
+}
+
+/// Drawn rects for [blocks] at canvas [size]: each block's own box unioned
+/// with the bounds of its assigned DBNet line boxes (smallest block
+/// containing the line center, else >=50% overlap), inflated by 5px so the
+/// green margin sits slightly outside every line box it contains.
+/// Singleton blocks whose box is exactly a line box (orphan lines stored as
+/// their own block) are skipped — they would just duplicate the line outline.
+List<Rect> layoutBlockRectsFor({
+  required List<LayoutBlock> blocks,
+  required List<OcrLine> lines,
+  required Size size,
+}) {
+  if (blocks.isEmpty) return const [];
+
+  final blockRects = [for (final b in blocks) b.box.toRect()];
+
+  // Assign each line to one block (mirrors the native assignment rules).
+  final assigned = List.generate(blocks.length, (_) => <OcrLine>[]);
+  for (final line in lines) {
+    final lb = line.box.toRect();
+    final cx = (lb.left + lb.right) / 2;
+    final cy = (lb.top + lb.bottom) / 2;
+    var best = -1;
+    var bestArea = double.infinity;
+    for (var i = 0; i < blockRects.length; i++) {
+      final br = blockRects[i];
+      if (cx >= br.left && cx <= br.right && cy >= br.top && cy <= br.bottom) {
+        final area = br.width * br.height;
+        if (area < bestArea) {
+          bestArea = area;
+          best = i;
+        }
+      }
+    }
+    if (best < 0) {
+      var bestRatio = 0.5;
+      for (var i = 0; i < blockRects.length; i++) {
+        final inter = blockRects[i].intersect(lb);
+        final ratio = inter.isEmpty || lb.width == 0 || lb.height == 0
+            ? 0.0
+            : (inter.width * inter.height) / (lb.width * lb.height);
+        if (ratio >= bestRatio) {
+          bestRatio = ratio;
+          best = i;
+        }
+      }
+    }
+    if (best >= 0) assigned[best].add(line);
+  }
+
+  Rect toPx(Rect r) => Rect.fromLTRB(
+        r.left * size.width,
+        r.top * size.height,
+        r.right * size.width,
+        r.bottom * size.height,
+      );
+
+  final rects = <Rect>[];
+  for (var i = 0; i < blocks.length; i++) {
+    final blockBox = blocks[i].box;
+    final isOrphanSingleton = lines.any(
+      (l) =>
+          l.box.left == blockBox.left &&
+          l.box.top == blockBox.top &&
+          l.box.width == blockBox.width &&
+          l.box.height == blockBox.height,
+    );
+    if (isOrphanSingleton) continue;
+
+    var union = toPx(blockRects[i]);
+    for (final line in assigned[i]) {
+      union = union.expandToInclude(lineBoundsPx(line, size));
+    }
+    rects.add(union.inflate(5));
+  }
+  return rects;
+}
+
 class _LineHighlightPainter extends CustomPainter {
   const _LineHighlightPainter({
     required this.allLines,
     this.activeLine,
+    this.layoutBlocks = const [],
   });
 
   final List<OcrLine> allLines;
   final OcrLine? activeLine;
+  final List<LayoutBlock> layoutBlocks;
 
   void _drawLine(
     Canvas canvas,
@@ -606,6 +714,25 @@ class _LineHighlightPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // Layout blocks first (thin green outline, no fill) so DBNet line boxes
+    // draw on top, inside their block margins.
+    if (layoutBlocks.isNotEmpty) {
+      final layoutPaint = Paint()
+        ..color = const Color(0xFF2E7D32)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2;
+      for (final rect in layoutBlockRectsFor(
+        blocks: layoutBlocks,
+        lines: allLines,
+        size: size,
+      )) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(rect, const Radius.circular(6)),
+          layoutPaint,
+        );
+      }
+    }
+
     final baseFill = Paint()..color = const Color(0x18000000);
     final baseStroke = Paint()
       ..color = const Color(0x45000000)
@@ -634,5 +761,6 @@ class _LineHighlightPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _LineHighlightPainter oldDelegate) =>
       oldDelegate.allLines != allLines ||
-      oldDelegate.activeLine != activeLine;
+      oldDelegate.activeLine != activeLine ||
+      oldDelegate.layoutBlocks != layoutBlocks;
 }
