@@ -34,6 +34,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   late bool _useOnnxGpu;
   late bool _skipLayoutNoise;
   late double _ttsSpeed;
+  String? _selectedOnnxPackId;
+  String? _selectedOnnxDetPackId;
 
   Map<String, bool> _downloadedModels = {};
   final Map<String, double?> _downloadProgress = {};
@@ -54,6 +56,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _useOnnxGpu = prefs.useOnnxGpuOcr;
     _skipLayoutNoise = prefs.skipLayoutNoise;
     _ttsSpeed = prefs.ttsSpeed;
+    _selectedOnnxPackId = prefs.selectedOnnxPackId;
+    _selectedOnnxDetPackId = prefs.selectedOnnxDetPackId;
     _refreshModelStatus();
   }
 
@@ -114,7 +118,52 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     } else {
       await manager.deletePack(id);
     }
+    if (_selectedOnnxPackId == id) {
+      await ref
+          .read(preferencesServiceProvider)
+          .setSelectedOnnxPackId(null);
+      if (mounted) setState(() => _selectedOnnxPackId = null);
+    }
+    if (_selectedOnnxDetPackId == id) {
+      await ref
+          .read(preferencesServiceProvider)
+          .setSelectedOnnxDetPackId(null);
+      if (mounted) setState(() => _selectedOnnxDetPackId = null);
+    }
     await _refreshModelStatus();
+  }
+
+  /// Detector pack currently in effect: the user's selection when that pack
+  /// is downloaded, otherwise the highest-version downloaded detector pack.
+  String? get _effectiveDetPackId {
+    final selected = _selectedOnnxDetPackId;
+    if (selected != null && (_packReady[selected] ?? false)) return selected;
+    String? bestId;
+    String? bestVersion;
+    for (final entry in OcrModelManager.builtInCatalog) {
+      if (entry.manifest.detFile == null) continue;
+      if (!(_packReady[entry.manifest.id] ?? false)) continue;
+      final version = entry.manifest.version;
+      if (bestVersion == null || version.compareTo(bestVersion) > 0) {
+        bestVersion = version;
+        bestId = entry.manifest.id;
+      }
+    }
+    return bestId;
+  }
+
+  Future<void> _selectOnnxDetPack(String id) async {
+    await ref
+        .read(preferencesServiceProvider)
+        .setSelectedOnnxDetPackId(id);
+    if (mounted) setState(() => _selectedOnnxDetPackId = id);
+  }
+
+  Future<void> _selectOnnxPack(String id) async {
+    await ref
+        .read(preferencesServiceProvider)
+        .setSelectedOnnxPackId(id);
+    if (mounted) setState(() => _selectedOnnxPackId = id);
   }
 
   Future<void> _downloadModel(String code) async {
@@ -302,8 +351,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             final id = entry.manifest.id;
             final ready = _packReady[id] ?? false;
             final progress = _packProgress[id];
+            // Only packs that ship a recognizer can be the active recognizer;
+            // detector-only packs (layout_v1) are resolved separately.
+            final isRecPack = entry.manifest.recFile != null;
+            final effectiveSelectedId = _selectedOnnxPackId ??
+                (_packReady[OcrModelManager.defaultBanglaPackId] == true
+                    ? OcrModelManager.defaultBanglaPackId
+                    : null);
+            final isSelected = isRecPack && ready && id == effectiveSelectedId;
 
             return ListTile(
+              selected: isSelected,
+              leading: isRecPack
+                  ? Icon(
+                      isSelected
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_unchecked,
+                    )
+                  : null,
+              onTap: (isRecPack && ready && progress == null)
+                  ? () => _selectOnnxPack(id)
+                  : null,
               contentPadding: const EdgeInsets.only(left: 56, right: 16),
               title: Text(entry.manifest.name),
               subtitle: progress != null
@@ -313,6 +381,61 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   : Text(
                       ready
                           ? 'Downloaded (v${entry.manifest.version})'
+                              '${isSelected ? ' • Active recognizer' : ''}'
+                          : 'Not downloaded',
+                    ),
+              trailing: progress != null
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : ready
+                      ? IconButton(
+                          icon: const Icon(Icons.delete_outline),
+                          onPressed: () => _deletePack(id),
+                        )
+                      : IconButton(
+                          icon: const Icon(Icons.download),
+                          onPressed: () => _downloadPack(entry),
+                        ),
+            );
+          }),
+          const Divider(),
+          const ListTile(
+            title: Text('Detector (text-line detection)'),
+            subtitle: Text(
+              'Auto-selects the highest downloaded version; tap to override.',
+            ),
+          ),
+          ...OcrModelManager.builtInCatalog
+              .where((entry) => entry.manifest.detFile != null)
+              .map((entry) {
+            final id = entry.manifest.id;
+            final ready = _packReady[id] ?? false;
+            final progress = _packProgress[id];
+            final isSelected = ready && id == _effectiveDetPackId;
+
+            return ListTile(
+              selected: isSelected,
+              leading: Icon(
+                isSelected
+                    ? Icons.radio_button_checked
+                    : Icons.radio_button_unchecked,
+              ),
+              onTap: (ready && progress == null)
+                  ? () => _selectOnnxDetPack(id)
+                  : null,
+              contentPadding: const EdgeInsets.only(left: 56, right: 16),
+              title: Text(entry.manifest.name),
+              subtitle: progress != null
+                  ? LinearProgressIndicator(
+                      value: progress > 0 ? progress : null,
+                    )
+                  : Text(
+                      ready
+                          ? 'Downloaded (v${entry.manifest.version})'
+                              '${isSelected ? ' • Active detector' : ''}'
                           : 'Not downloaded',
                     ),
               trailing: progress != null

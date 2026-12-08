@@ -163,6 +163,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             processedImagePath: procPath,
             recognizedText: ocrResult.text,
             ocrLines: ocrResult.lines,
+            layoutBlocks: ocrResult.layoutBlocks,
           ),
         );
       }

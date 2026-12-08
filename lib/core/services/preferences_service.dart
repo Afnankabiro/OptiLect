@@ -16,6 +16,8 @@ class PreferencesService {
   static const _ttsSpeedKey = 'tts_speed';
   static const _localeCodeKey = 'locale_code';
   static const _skipLayoutNoiseKey = 'skip_layout_noise';
+  static const _selectedOnnxPackIdKey = 'selected_onnx_pack_id';
+  static const _selectedOnnxDetPackIdKey = 'selected_onnx_det_pack_id';
 
   String get ocrLanguage => _prefs.getString(_ocrLanguageKey) ?? 'ben+eng';
   Future<void> setOcrLanguage(String lang) =>
@@ -41,4 +43,19 @@ class PreferencesService {
   bool get skipLayoutNoise => _prefs.getBool(_skipLayoutNoiseKey) ?? true;
   Future<void> setSkipLayoutNoise(bool value) =>
       _prefs.setBool(_skipLayoutNoiseKey, value);
+
+  /// User-selected ONNX recognizer pack id (e.g. `ben_eng_v3`); null means
+  /// use the default recognizer chosen by OcrModelManager.
+  String? get selectedOnnxPackId => _prefs.getString(_selectedOnnxPackIdKey);
+  Future<void> setSelectedOnnxPackId(String? packId) => packId == null
+      ? _prefs.remove(_selectedOnnxPackIdKey)
+      : _prefs.setString(_selectedOnnxPackIdKey, packId);
+
+  /// User-selected ONNX detector pack id; null means auto-select the
+  /// highest-version installed detector pack.
+  String? get selectedOnnxDetPackId =>
+      _prefs.getString(_selectedOnnxDetPackIdKey);
+  Future<void> setSelectedOnnxDetPackId(String? packId) => packId == null
+      ? _prefs.remove(_selectedOnnxDetPackIdKey)
+      : _prefs.setString(_selectedOnnxDetPackIdKey, packId);
 }

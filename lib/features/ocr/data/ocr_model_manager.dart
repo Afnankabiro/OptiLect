@@ -57,12 +57,16 @@ class OcrModelManager {
     ),
   );
 
+  // NOTE: the shipped ben_eng_v3.zip contains no det.onnx (the RepLK
+  // detector was not ready when the pack was assembled), so this manifest
+  // declares no detector. Detection is resolved independently from the
+  // best installed detector pack (see resolveOnnxPackDirs), which lets the
+  // v3 orientation/layout assets run alongside the v2 detector.
   static const v3BanglaManifest = OcrPackManifest(
     id: v3BanglaPackId,
     name: 'Bangla + English + STEM (v3 BanglaSVTR)',
     version: '3.0.0',
     languages: ['ben', 'eng'],
-    detFile: 'det.onnx',
     recFile: 'rec.onnx',
     dictFile: 'bn_dict.txt',
     docOriFile: 'doc_ori.onnx',
@@ -408,25 +412,110 @@ class OcrModelManager {
     }
   }
 
-  /// Resolves the best installed ONNX pack directory for [language], preferring
-  /// higher-version packs (e.g. v3 over v2) and falling back to legacy `onnx_models`.
-  Future<String?> resolveOnnxPackDir(String language) async {
+  /// Resolves detector and recognizer pack directories independently for
+  /// [language], falling back to legacy `onnx_models` for either role.
+  ///
+  /// Detector: [preferredDetPackId] when installed, otherwise the
+  /// highest-version installed pack that ships a detector.
+  /// Recognizer: [preferredRecPackId] when installed, otherwise for
+  /// Bangla+English the v2 pack (the recognizer that is known-good on real
+  /// dense textbook photos; the v3 BanglaSVTR recognizer stays opt-in from
+  /// Settings until it beats v2 on a real-photo benchmark), otherwise the
+  /// highest-version installed recognizer pack.
+  /// Layout: highest-version installed pack that ships a layout model
+  /// (the same PP-DocLayout-S file is bundled in the v3 pack and in the
+  /// standalone layout_v1 pack, so no user selection is needed).
+  Future<ResolvedOnnxPack?> resolveOnnxPackDirs(
+    String language, {
+    String? preferredRecPackId,
+    String? preferredDetPackId,
+  }) async {
     final installed = await listInstalledPacks();
     installed.sort((a, b) => b.version.compareTo(a.version));
-    for (final pack in installed) {
-      if (pack.detFile != null &&
-          pack.recFile != null &&
-          pack.supportsLanguage(language)) {
-        final dir = await getPackDir(pack.id);
-        return dir.path;
+
+    OcrPackManifest? recPack;
+    if (preferredRecPackId != null && preferredRecPackId.isNotEmpty) {
+      for (final pack in installed) {
+        if (pack.id == preferredRecPackId &&
+            pack.recFile != null &&
+            pack.dictFile != null &&
+            pack.supportsLanguage(language)) {
+          recPack = pack;
+          break;
+        }
       }
     }
+    recPack ??= _isBanglaOrEnglish(language)
+        ? installed.where((p) => p.id == defaultBanglaPackId).firstOrNull
+        : null;
+    recPack ??= installed
+        .where((p) =>
+            p.recFile != null &&
+            p.dictFile != null &&
+            p.supportsLanguage(language))
+        .firstOrNull;
 
-    if (_isBanglaOrEnglish(language) && await _isLegacyOnnxReady()) {
-      final legacy = await getOnnxDir();
-      return legacy.path;
+    OcrPackManifest? detPack;
+    if (preferredDetPackId != null && preferredDetPackId.isNotEmpty) {
+      for (final pack in installed) {
+        if (pack.id == preferredDetPackId &&
+            pack.detFile != null &&
+            pack.supportsLanguage(language)) {
+          detPack = pack;
+          break;
+        }
+      }
     }
-    return null;
+    detPack ??= installed
+        .where((p) => p.detFile != null && p.supportsLanguage(language))
+        .firstOrNull;
+
+    final layoutPack = installed
+        .where((p) => p.layoutFile != null && p.supportsLanguage(language))
+        .firstOrNull;
+
+    final legacyReady =
+        _isBanglaOrEnglish(language) && await _isLegacyOnnxReady();
+    final legacyDir = legacyReady ? await getOnnxDir() : null;
+    final legacyLayoutDir = (legacyDir != null &&
+            await File('${legacyDir.path}/layout.onnx').exists())
+        ? legacyDir.path
+        : null;
+
+    final recDir = recPack != null
+        ? (await getPackDir(recPack.id)).path
+        : legacyDir?.path;
+    final detDir = detPack != null
+        ? (await getPackDir(detPack.id)).path
+        : legacyDir?.path;
+    final layoutDir = layoutPack != null
+        ? (await getPackDir(layoutPack.id)).path
+        : legacyLayoutDir;
+    if (recDir == null || detDir == null) return null;
+    return ResolvedOnnxPack(
+      detDir: detDir,
+      recDir: recDir,
+      layoutDir: layoutDir,
+      detPackId: detPack?.id,
+      recPackId: recPack?.id,
+      layoutPackId: layoutPack?.id,
+    );
+  }
+
+  /// Resolves the best installed ONNX recognizer pack directory for
+  /// [language]. Kept for callers that only need the recognizer directory;
+  /// prefer [resolveOnnxPackDirs] for full detector+recognizer resolution.
+  Future<String?> resolveOnnxPackDir(
+    String language, {
+    String? preferredRecPackId,
+    String? preferredDetPackId,
+  }) async {
+    final resolved = await resolveOnnxPackDirs(
+      language,
+      preferredRecPackId: preferredRecPackId,
+      preferredDetPackId: preferredDetPackId,
+    );
+    return resolved?.recDir;
   }
 
   Future<bool> _isLegacyOnnxReady() async {
@@ -445,7 +534,7 @@ class OcrModelManager {
   }
 
   Future<bool> isOnnxReady() async {
-    if (await isPackReady(defaultBanglaPackId)) return true;
+    if (await resolveOnnxPackDirs('ben+eng') != null) return true;
     return _isLegacyOnnxReady();
   }
 
@@ -517,4 +606,32 @@ class OcrModelManager {
       }
     }
   }
+}
+
+/// Detector and recognizer pack directories resolved by
+/// [OcrModelManager.resolveOnnxPackDirs]. The two may come from different
+/// packs (e.g. v3 detector assets with the v2 recognizer).
+class ResolvedOnnxPack {
+  const ResolvedOnnxPack({
+    required this.detDir,
+    required this.recDir,
+    this.layoutDir,
+    this.detPackId,
+    this.recPackId,
+    this.layoutPackId,
+  });
+
+  final String detDir;
+  final String recDir;
+
+  /// Directory of the pack shipping `layout.onnx`, or null when no layout
+  /// model is installed (layout analysis is then skipped).
+  final String? layoutDir;
+  final String? detPackId;
+  final String? recPackId;
+  final String? layoutPackId;
+
+  @override
+  String toString() =>
+      'ResolvedOnnxPack(det: $detPackId @ $detDir, rec: $recPackId @ $recDir, layout: $layoutPackId @ $layoutDir)';
 }

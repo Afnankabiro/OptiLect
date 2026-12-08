@@ -53,13 +53,15 @@ class MainActivity : FlutterActivity() {
             }
             val imagePath = call.argument<String>("imagePath")
             val modelDir = call.argument<String>("modelDir")
+            val detModelDir = call.argument<String>("detModelDir") ?: modelDir
+            val layoutModelDir = call.argument<String>("layoutModelDir")
             if (imagePath == null || modelDir == null) {
                 result.error("INVALID_ARGS", "Missing imagePath or modelDir", null)
                 return@setMethodCallHandler
             }
             executor.execute {
                 try {
-                    val lines = onnxEngine.recognize(imagePath, modelDir)
+                    val lines = onnxEngine.recognize(imagePath, modelDir, detModelDir, layoutModelDir)
                     runOnUiThread { result.success(lines) }
                 } catch (e: Exception) {
                     runOnUiThread {

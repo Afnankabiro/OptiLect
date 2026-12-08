@@ -19,10 +19,18 @@ final ocrServiceProvider = Provider<OcrService>((ref) {
 });
 
 class OcrResult {
-  const OcrResult({required this.text, required this.lines});
+  const OcrResult({
+    required this.text,
+    required this.lines,
+    this.layoutBlocks = const [],
+  });
 
   final String text;
   final List<OcrLine> lines;
+
+  /// Document layout blocks (PP-DocLayout) with OCR lines already grouped
+  /// into them; empty when no layout model ran.
+  final List<LayoutBlock> layoutBlocks;
 }
 
 /// Cleans raw Tesseract OCR output for smoother reading and TTS playback.
@@ -168,6 +176,11 @@ class OcrService {
 
   static OcrResult buildResultFromOnnxLines(List<dynamic> rawLines) {
     final lines = <OcrLine>[];
+    final layoutBlocks = <LayoutBlock>[];
+    // Native layout blockIndex -> position in layoutBlocks. Only populated
+    // when the native engine ran a layout model (it then sends blockIndex
+    // on every line; -1 means the line fell outside every layout block).
+    final blockPosByIndex = <int, int>{};
     final buffer = StringBuffer();
 
     for (final item in rawLines) {
@@ -198,28 +211,88 @@ class OcrService {
         ];
       }
 
+      final lineBox = NormalizedRect(
+        left: left,
+        top: top,
+        width: right - left,
+        height: bottom - top,
+      );
       lines.add(
         OcrLine(
           text: cleaned,
           startOffset: start,
           endOffset: end,
-          box: NormalizedRect(
-            left: left,
-            top: top,
-            width: right - left,
-            height: bottom - top,
-          ),
+          box: lineBox,
           polygon: polygon,
         ),
       );
+
+      if (item.containsKey('blockIndex')) {
+        final blockIndex = (item['blockIndex'] as num?)?.toInt() ?? -1;
+        final bLeft = (item['blockLeft'] as num?)?.toDouble();
+        if (blockIndex >= 0 && bLeft != null) {
+          final bTop = ((item['blockTop'] as num?)?.toDouble() ?? top)
+              .clamp(0.0, 1.0);
+          final bRight =
+              ((item['blockRight'] as num?)?.toDouble() ?? right)
+                  .clamp(bLeft.clamp(0.0, 1.0), 1.0);
+          final bBottom =
+              ((item['blockBottom'] as num?)?.toDouble() ?? bottom)
+                  .clamp(bTop, 1.0);
+          final existingPos = blockPosByIndex[blockIndex];
+          if (existingPos == null) {
+            blockPosByIndex[blockIndex] = layoutBlocks.length;
+            layoutBlocks.add(
+              LayoutBlock(
+                type: (item['blockType'] as String?) ?? 'text',
+                readingOrder: layoutBlocks.length,
+                box: NormalizedRect(
+                  left: bLeft.clamp(0.0, 1.0),
+                  top: bTop,
+                  width: bRight - bLeft.clamp(0.0, 1.0),
+                  height: bBottom - bTop,
+                ),
+                text: cleaned,
+              ),
+            );
+          } else {
+            final existing = layoutBlocks[existingPos];
+            layoutBlocks[existingPos] = LayoutBlock(
+              type: existing.type,
+              readingOrder: existing.readingOrder,
+              box: existing.box,
+              text: '${existing.text}\n$cleaned',
+            );
+          }
+        } else {
+          // Layout ran but this line is outside every block: keep it as its
+          // own text block so reading order/text are never lost.
+          layoutBlocks.add(
+            LayoutBlock(
+              type: 'text',
+              readingOrder: layoutBlocks.length,
+              box: lineBox,
+              text: cleaned,
+            ),
+          );
+        }
+      }
     }
 
-    return OcrResult(text: buffer.toString(), lines: lines);
+    return OcrResult(
+      text: buffer.toString(),
+      lines: lines,
+      layoutBlocks: layoutBlocks,
+    );
   }
 
-  Future<String?> _resolveOnnxDir(String language) async {
+  Future<ResolvedOnnxPack?> _resolveOnnxPack(String language) async {
     if (!_prefs.useOnnxGpuOcr || !Platform.isAndroid) return null;
-    return _modelManager.resolveOnnxPackDir(language);
+    return _modelManager.resolveOnnxPackDirs(
+      language,
+      preferredRecPackId: _prefs.selectedOnnxPackId,
+      preferredDetPackId: _prefs.selectedOnnxDetPackId,
+    );
   }
 
   Future<String?> _resolveBestTessDataParent(String language) async {
@@ -239,12 +312,18 @@ class OcrService {
     String imagePath, {
     required String language,
   }) async {
-    final onnxDir = await _resolveOnnxDir(language);
-    if (onnxDir != null) {
+    final onnxPack = await _resolveOnnxPack(language);
+    if (onnxPack != null) {
       try {
         final rawLines = await _onnxChannel.invokeMethod<List<dynamic>>(
           'recognize',
-          {'imagePath': imagePath, 'modelDir': onnxDir},
+          {
+            'imagePath': imagePath,
+            'modelDir': onnxPack.recDir,
+            'detModelDir': onnxPack.detDir,
+            if (onnxPack.layoutDir != null)
+              'layoutModelDir': onnxPack.layoutDir,
+          },
         );
         if (rawLines != null && rawLines.isNotEmpty) {
           final result = buildResultFromOnnxLines(rawLines);

@@ -210,4 +210,104 @@ void main() {
       await modelsDir.delete(recursive: true);
     }
   });
+
+  test('resolves detector and recognizer packs independently (hybrid)', () async {
+    final modelsDir = await Directory.systemTemp.createTemp('optilect_hybrid_');
+    final legacyDir = await Directory.systemTemp.createTemp('optilect_hybrid_leg_');
+
+    Future<void> writePack(OcrPackManifest manifest) async {
+      final dir = Directory('${modelsDir.path}/${manifest.id}');
+      await dir.create(recursive: true);
+      for (final f in manifest.requiredFiles) {
+        await File('${dir.path}/$f').writeAsBytes([1, 2, 3]);
+      }
+      await File('${dir.path}/manifest.json')
+          .writeAsString(manifest.toPrettyJson());
+    }
+
+    try {
+      // v2 pack ships detector + recognizer; the shipped v3 zip ships a
+      // recognizer (and orientation/layout assets) but no detector.
+      await writePack(OcrModelManager.defaultBanglaManifest);
+      await writePack(
+        const OcrPackManifest(
+          id: OcrModelManager.v3BanglaPackId,
+          name: 'Bangla + English + STEM (v3 BanglaSVTR)',
+          version: '3.0.0',
+          languages: ['ben', 'eng'],
+          recFile: 'rec.onnx',
+          dictFile: 'bn_dict.txt',
+          docOriFile: 'doc_ori.onnx',
+          textlineOriFile: 'textline_ori.onnx',
+          layoutFile: 'layout.onnx',
+          recConfig: RecPreprocessConfig(inputHeight: 48),
+        ),
+      );
+
+      final manager = OcrModelManager(
+        modelsDirProvider: () async => modelsDir,
+        legacyOnnxDirProvider: () async => legacyDir,
+      );
+
+      expect(await manager.isPackReady('ben_eng_v2'), isTrue);
+      expect(await manager.isPackReady('ben_eng_v3'), isTrue);
+
+      // Default: v2 recognizer (known-good on real photos) + v2 detector.
+      final defaultResolved =
+          await manager.resolveOnnxPackDirs('ben+eng');
+      expect(defaultResolved, isNotNull);
+      expect(defaultResolved!.recPackId, 'ben_eng_v2');
+      expect(defaultResolved.recDir, endsWith('/ben_eng_v2'));
+      expect(defaultResolved.detDir, endsWith('/ben_eng_v2'));
+
+      // Explicitly selecting the v3 recognizer keeps the v2 detector,
+      // because the v3 pack ships no det.onnx of its own. The v3 pack is
+      // the only one shipping a layout model, so it resolves as layout.
+      final hybridResolved = await manager.resolveOnnxPackDirs(
+        'ben+eng',
+        preferredRecPackId: 'ben_eng_v3',
+      );
+      expect(hybridResolved, isNotNull);
+      expect(hybridResolved!.recPackId, 'ben_eng_v3');
+      expect(hybridResolved.recDir, endsWith('/ben_eng_v3'));
+      expect(hybridResolved.detPackId, 'ben_eng_v2');
+      expect(hybridResolved.detDir, endsWith('/ben_eng_v2'));
+      expect(hybridResolved.layoutPackId, 'ben_eng_v3');
+      expect(hybridResolved.layoutDir, endsWith('/ben_eng_v3'));
+
+      // A future pack with a detector+layout wins detector/layout
+      // resolution by version, while the recognizer still defaults to v2
+      // and an explicit detector preference overrides the auto-detection.
+      await writePack(
+        const OcrPackManifest(
+          id: 'ben_eng_v99',
+          name: 'Future Bangla pack',
+          version: '99.0.0',
+          languages: ['ben', 'eng'],
+          detFile: 'det.onnx',
+          recFile: 'rec.onnx',
+          dictFile: 'bn_dict.txt',
+          layoutFile: 'layout.onnx',
+        ),
+      );
+      final futureResolved = await manager.resolveOnnxPackDirs('ben+eng');
+      expect(futureResolved, isNotNull);
+      expect(futureResolved!.detPackId, 'ben_eng_v99');
+      expect(futureResolved.layoutPackId, 'ben_eng_v99');
+      expect(futureResolved.recPackId, 'ben_eng_v2');
+
+      final detOverrideResolved = await manager.resolveOnnxPackDirs(
+        'ben+eng',
+        preferredRecPackId: 'ben_eng_v3',
+        preferredDetPackId: 'ben_eng_v2',
+      );
+      expect(detOverrideResolved, isNotNull);
+      expect(detOverrideResolved!.detPackId, 'ben_eng_v2');
+      expect(detOverrideResolved.recPackId, 'ben_eng_v3');
+      expect(detOverrideResolved.layoutPackId, 'ben_eng_v99');
+    } finally {
+      await modelsDir.delete(recursive: true);
+      await legacyDir.delete(recursive: true);
+    }
+  });
 }

@@ -29,6 +29,7 @@ class OnnxOcrEngine {
         val dictFile: String = "bn_dict.txt",
         val docOriFile: String? = null,
         val textlineOriFile: String? = null,
+        val layoutFile: String? = null,
         val recInputHeight: Int = 64,
         val recMaxWidth: Int = 1024,
         val recMean: FloatArray = floatArrayOf(0.485f, 0.456f, 0.406f),
@@ -45,6 +46,7 @@ class OnnxOcrEngine {
     private var recSession: OrtSession? = null
     private var docOriSession: OrtSession? = null
     private var textlineOriSession: OrtSession? = null
+    private var layoutSession: OrtSession? = null
     private var dictionary: List<String> = emptyList()
     private var packConfig: PackConfig = PackConfig()
     private var loadedDir: String? = null
@@ -84,6 +86,7 @@ class OnnxOcrEngine {
                 dictFile = files?.optString("dict", "bn_dict.txt")?.ifEmpty { "bn_dict.txt" } ?: "bn_dict.txt",
                 docOriFile = files?.optString("docOri")?.ifEmpty { null },
                 textlineOriFile = files?.optString("textlineOri")?.ifEmpty { null },
+                layoutFile = files?.optString("layout")?.ifEmpty { null },
                 recInputHeight = rec?.optInt("inputHeight", 64) ?: 64,
                 recMaxWidth = rec?.optInt("maxWidth", 1024) ?: 1024,
                 recMean = recMean,
@@ -112,14 +115,39 @@ class OnnxOcrEngine {
         }
     }
 
-    private fun ensureLoaded(modelDir: String) {
-        if (loadedDir == modelDir && detSession != null && recSession != null) {
+    private fun ensureLoaded(modelDir: String, detModelDir: String? = null, layoutModelDir: String? = null) {
+        val effectiveDetDir = detModelDir ?: modelDir
+        val effectiveLayoutDir = layoutModelDir ?: modelDir
+        val cacheKey = "$effectiveDetDir|$modelDir|$effectiveLayoutDir"
+        if (loadedDir == cacheKey && detSession != null && recSession != null) {
             return
         }
         close()
 
-        val cfg = parsePackConfig(modelDir)
-        val detFile = File(modelDir, cfg.detFile)
+        // Detector and recognizer may come from different packs (e.g. v3
+        // detector assets with the v2 recognizer): load each manifest from
+        // its own pack directory and merge into a single runtime config.
+        val recCfg = parsePackConfig(modelDir)
+        val detCfg = parsePackConfig(effectiveDetDir)
+        val layoutCfg = parsePackConfig(effectiveLayoutDir)
+        val cfg = PackConfig(
+            detFile = detCfg.detFile,
+            recFile = recCfg.recFile,
+            dictFile = recCfg.dictFile,
+            docOriFile = recCfg.docOriFile,
+            textlineOriFile = recCfg.textlineOriFile,
+            layoutFile = layoutCfg.layoutFile ?: recCfg.layoutFile,
+            recInputHeight = recCfg.recInputHeight,
+            recMaxWidth = recCfg.recMaxWidth,
+            recMean = recCfg.recMean,
+            recInvStd = recCfg.recInvStd,
+            spaceAtEnd = recCfg.spaceAtEnd,
+            useBanglaCleanup = recCfg.useBanglaCleanup,
+            detMaxSide = detCfg.detMaxSide,
+            detMean = detCfg.detMean,
+            detInvStd = detCfg.detInvStd,
+        )
+        val detFile = File(effectiveDetDir, cfg.detFile)
         val recFile = File(modelDir, cfg.recFile)
         val dictFile = File(modelDir, cfg.dictFile)
         require(detFile.exists() && recFile.exists() && dictFile.exists()) {
@@ -158,9 +186,27 @@ class OnnxOcrEngine {
             textlineOriSession = env.createSession(lineOriPath.absolutePath, createCpuOptions(threads))
         }
 
+        // Layout analysis is optional: a missing/unsupported layout model
+        // must never break plain OCR, so creation failures are swallowed.
+        val layoutPath = cfg.layoutFile?.let { name ->
+            val inLayoutDir = File(effectiveLayoutDir, name)
+            if (inLayoutDir.exists()) inLayoutDir
+            else File(modelDir, name).takeIf { it.exists() }
+        }
+        if (layoutPath != null) {
+            try {
+                layoutSession = env.createSession(
+                    layoutPath.absolutePath,
+                    createCpuOptions(threads),
+                )
+            } catch (_: Exception) {
+                layoutSession = null
+            }
+        }
+
         dictionary = dictFile.readLines(Charsets.UTF_8).filter { it.isNotEmpty() }
         packConfig = cfg
-        loadedDir = modelDir
+        loadedDir = cacheKey
     }
 
     private fun rotateBitmap(src: Bitmap, degrees: Float): Bitmap {
@@ -211,8 +257,8 @@ class OnnxOcrEngine {
         }
     }
 
-    fun recognize(imagePath: String, modelDir: String): List<Map<String, Any>> {
-        ensureLoaded(modelDir)
+    fun recognize(imagePath: String, modelDir: String, detModelDir: String? = null, layoutModelDir: String? = null): List<Map<String, Any>> {
+        ensureLoaded(modelDir, detModelDir, layoutModelDir)
         val det = detSession!!
         val rec = recSession!!
         val cfg = packConfig
@@ -237,6 +283,11 @@ class OnnxOcrEngine {
         try {
             val lines = detectLines(det, bitmap, cfg)
             if (lines.isEmpty()) return emptyList()
+
+            // Optional PP-DocLayout analysis on the same (possibly rotated)
+            // bitmap the line boxes are normalized against.
+            val layoutBoxes =
+                if (layoutSession != null) detectLayoutBlocks(bitmap) else emptyList()
 
             val bmpW = bitmap.width
             val bmpH = bitmap.height
@@ -298,6 +349,18 @@ class OnnxOcrEngine {
                     if (line.isCurved) {
                         entry["polygon"] = buildCurvedPolygon(line)
                     }
+                    if (layoutSession != null) {
+                        val blockIdx = assignLayoutBlock(box, layoutBoxes)
+                        entry["blockIndex"] = blockIdx.toDouble()
+                        if (blockIdx >= 0) {
+                            val lb = layoutBoxes[blockIdx]
+                            entry["blockType"] = lb.type
+                            entry["blockLeft"] = lb.box.left.toDouble()
+                            entry["blockTop"] = lb.box.top.toDouble()
+                            entry["blockRight"] = lb.box.right.toDouble()
+                            entry["blockBottom"] = lb.box.bottom.toDouble()
+                        }
+                    }
                     results.add(entry)
                 }
             }
@@ -308,6 +371,199 @@ class OnnxOcrEngine {
             }
             rawBitmap.recycle()
         }
+    }
+
+    // PP-DocLayout-S label list (official inference.yml, 23 classes). The
+    // `number` class (page numbers) is remapped to `page_number` below so it
+    // matches LayoutBlock.isSkippableNoise on the Dart side.
+    private val layoutLabels = listOf(
+        "paragraph_title", "image", "text", "number", "abstract", "content",
+        "figure_title", "formula", "table", "table_title", "reference",
+        "doc_title", "footnote", "header", "algorithm", "footer", "seal",
+        "chart_title", "chart", "formula_number", "header_image",
+        "footer_image", "aside_text",
+    )
+
+    private data class LayoutBox(val type: String, val box: RectF)
+
+    private fun layoutTypeFor(clsId: Int): String = when (clsId) {
+        3 -> "page_number"
+        else -> layoutLabels.getOrElse(clsId) { "text" }
+    }
+
+    /**
+     * Runs PP-DocLayout-S (PicoDet) on [bitmap]. Contract verified against
+     * the exported layout.onnx: stretch-resize to 480x480, ImageNet
+     * normalization, scale_factor = [480/H, 480/W] (height-scale first);
+     * output rows are [cls_id, score, x1, y1, x2, y2] in original-image
+     * pixels. Returns boxes in XY-cut reading order with normalized coords;
+     * empty on any failure (layout is additive, never fatal to OCR).
+     */
+    private fun detectLayoutBlocks(bitmap: Bitmap): List<LayoutBox> {
+        val session = layoutSession ?: return emptyList()
+        val target = 480
+        val resized = Bitmap.createScaledBitmap(bitmap, target, target, true)
+        try {
+            val pixels = IntArray(target * target)
+            resized.getPixels(pixels, 0, target, 0, 0, target, target)
+
+            val planeSize = target * target
+            val arr = FloatArray(3 * planeSize)
+            val inv255 = 1f / 255f
+            for (i in 0 until planeSize) {
+                val c = pixels[i]
+                arr[i] = (((c shr 16) and 0xFF) * inv255 - 0.485f) / 0.229f
+                arr[planeSize + i] = (((c shr 8) and 0xFF) * inv255 - 0.456f) / 0.224f
+                arr[2 * planeSize + i] = ((c and 0xFF) * inv255 - 0.406f) / 0.225f
+            }
+            val inputBuf = ByteBuffer.allocateDirect(arr.size * 4)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
+                .apply {
+                    put(arr)
+                    rewind()
+                }
+            val scaleBuf = ByteBuffer.allocateDirect(8)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
+                .apply {
+                    put(target.toFloat() / max(1, bitmap.height))
+                    put(target.toFloat() / max(1, bitmap.width))
+                    rewind()
+                }
+
+            val inputNames = session.inputNames.toList()
+            val imageName = inputNames.firstOrNull { it == "image" }
+                ?: inputNames.firstOrNull() ?: "image"
+            val scaleName = inputNames.firstOrNull { it == "scale_factor" }
+                ?: inputNames.getOrNull(1) ?: imageName
+
+            val imgTensor = OnnxTensor.createTensor(
+                env,
+                inputBuf,
+                longArrayOf(1, 3, target.toLong(), target.toLong()),
+            )
+            val scaleTensor = OnnxTensor.createTensor(
+                env,
+                scaleBuf,
+                longArrayOf(1, 2),
+            )
+
+            val boxes = mutableListOf<LayoutBox>()
+            imgTensor.use { imgT ->
+                scaleTensor.use { scaleT ->
+                    session.run(mapOf(imageName to imgT, scaleName to scaleT)).use { outputs ->
+                        val outTensor = outputs[0] as OnnxTensor
+                        val fb = outTensor.floatBuffer
+                        val values = FloatArray(fb.remaining())
+                        fb.get(values)
+                        var i = 0
+                        while (i + 6 <= values.size) {
+                            val clsId = values[i].roundToInt()
+                            val score = values[i + 1]
+                            if (score >= 0.5f && clsId in layoutLabels.indices) {
+                                val left = (values[i + 2] / bitmap.width).coerceIn(0f, 1f)
+                                val top = (values[i + 3] / bitmap.height).coerceIn(0f, 1f)
+                                val right = (values[i + 4] / bitmap.width).coerceIn(0f, 1f)
+                                val bottom = (values[i + 5] / bitmap.height).coerceIn(0f, 1f)
+                                if (right > left && bottom > top) {
+                                    boxes.add(
+                                        LayoutBox(
+                                            layoutTypeFor(clsId),
+                                            RectF(left, top, right, bottom),
+                                        ),
+                                    )
+                                }
+                            }
+                            i += 6
+                        }
+                    }
+                }
+            }
+            return sortLayoutReadingOrder(boxes)
+        } catch (_: Exception) {
+            return emptyList()
+        } finally {
+            if (resized != bitmap) resized.recycle()
+        }
+    }
+
+    /** XY-cut reading-order sort for layout boxes (mirrors line sorting). */
+    private fun sortLayoutReadingOrder(boxes: List<LayoutBox>, depth: Int = 0): List<LayoutBox> {
+        if (boxes.size <= 1 || depth > 8) {
+            return boxes.sortedWith(
+                compareBy<LayoutBox> { (it.box.top * 50f).roundToInt() }.thenBy { it.box.left },
+            )
+        }
+
+        val byTop = boxes.sortedBy { it.box.top }
+        var maxYBottom = byTop[0].box.bottom
+        for (i in 1 until byTop.size) {
+            if (byTop[i].box.top - maxYBottom > 0.015f) {
+                val upper = sortLayoutReadingOrder(byTop.subList(0, i), depth + 1)
+                val lower = sortLayoutReadingOrder(byTop.subList(i, byTop.size), depth + 1)
+                return upper + lower
+            }
+            maxYBottom = max(maxYBottom, byTop[i].box.bottom)
+        }
+
+        val byLeft = boxes.sortedBy { it.box.left }
+        var maxXRight = byLeft[0].box.right
+        for (i in 1 until byLeft.size) {
+            if (byLeft[i].box.left - maxXRight > 0.025f) {
+                val leftCol = sortLayoutReadingOrder(byLeft.subList(0, i), depth + 1)
+                val rightCol = sortLayoutReadingOrder(byLeft.subList(i, byLeft.size), depth + 1)
+                return leftCol + rightCol
+            }
+            maxXRight = max(maxXRight, byLeft[i].box.right)
+        }
+
+        return boxes.sortedWith(
+            compareBy<LayoutBox> { (it.box.top * 50f).roundToInt() }.thenBy { it.box.left },
+        )
+    }
+
+    /**
+     * Index of the layout block owning [lineBox]: the smallest block
+     * containing the line center, else the block with the greatest overlap
+     * (>= 50% of the line area, smallest block on ties), else -1.
+     */
+    private fun assignLayoutBlock(lineBox: RectF, blocks: List<LayoutBox>): Int {
+        if (blocks.isEmpty()) return -1
+        val cx = (lineBox.left + lineBox.right) / 2f
+        val cy = (lineBox.top + lineBox.bottom) / 2f
+
+        var best = -1
+        var bestArea = Float.MAX_VALUE
+        for ((idx, block) in blocks.withIndex()) {
+            val bb = block.box
+            if (cx >= bb.left && cx <= bb.right && cy >= bb.top && cy <= bb.bottom) {
+                val area = (bb.right - bb.left) * (bb.bottom - bb.top)
+                if (area < bestArea) {
+                    bestArea = area
+                    best = idx
+                }
+            }
+        }
+        if (best >= 0) return best
+
+        val lineArea = max(1e-5f, (lineBox.right - lineBox.left) * (lineBox.bottom - lineBox.top))
+        var bestRatio = 0.5f
+        var bestOverlapArea = Float.MAX_VALUE
+        var bestOverlap = -1
+        for ((idx, block) in blocks.withIndex()) {
+            val bb = block.box
+            val interW = max(0f, min(lineBox.right, bb.right) - max(lineBox.left, bb.left))
+            val interH = max(0f, min(lineBox.bottom, bb.bottom) - max(lineBox.top, bb.top))
+            val ratio = (interW * interH) / lineArea
+            val area = (bb.right - bb.left) * (bb.bottom - bb.top)
+            if (ratio >= bestRatio && (ratio > bestRatio || area < bestOverlapArea)) {
+                bestRatio = ratio
+                bestOverlapArea = area
+                bestOverlap = idx
+            }
+        }
+        return bestOverlap
     }
 
     private class DetectedLine(
@@ -855,10 +1111,12 @@ class OnnxOcrEngine {
         recSession?.close()
         docOriSession?.close()
         textlineOriSession?.close()
+        layoutSession?.close()
         detSession = null
         recSession = null
         docOriSession = null
         textlineOriSession = null
+        layoutSession = null
         loadedDir = null
     }
 }
