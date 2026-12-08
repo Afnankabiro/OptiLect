@@ -89,7 +89,9 @@ void main() {
     ]);
 
     expect(result.lines.length, 4);
-    expect(result.layoutBlocks.length, 3);
+    // Orphan line joins its nearest block (body) instead of becoming a
+    // singleton block at the end, so only the two real blocks remain.
+    expect(result.layoutBlocks.length, 2);
 
     final header = result.layoutBlocks[0];
     expect(header.type, 'header');
@@ -102,13 +104,10 @@ void main() {
     expect(body.type, 'text');
     expect(body.isSkippableNoise, isFalse);
     expect(body.readingOrder, 1);
-    expect(body.text, 'First body line\nSecond body line');
-
-    // Line outside every layout block becomes its own text block.
-    final orphan = result.layoutBlocks[2];
-    expect(orphan.type, 'text');
-    expect(orphan.readingOrder, 2);
-    expect(orphan.text, 'Orphan line');
+    expect(
+      body.text,
+      'First body line\nSecond body line\nOrphan line',
+    );
   });
 
   test('interleaved detector lines are reordered by layout block', () {
@@ -162,13 +161,53 @@ void main() {
       );
     }
 
-    expect(result.layoutBlocks.length, 3);
+    // Stray orphan joins the nearest block (right column: center-x 0.50 is
+    // closer to its x-range) at its vertical position, not a 3rd block.
+    expect(result.layoutBlocks.length, 2);
     expect(result.layoutBlocks[0].readingOrder, 0);
     expect(result.layoutBlocks[0].text, 'Left one\nLeft two');
     expect(result.layoutBlocks[1].readingOrder, 1);
-    expect(result.layoutBlocks[1].text, 'Right one\nRight two');
-    expect(result.layoutBlocks[2].readingOrder, 2);
-    expect(result.layoutBlocks[2].text, 'Stray mark');
+    expect(result.layoutBlocks[1].text, 'Right one\nRight two\nStray mark');
+  });
+
+  test('same-row detector fragments join with a space, not a newline', () {
+    Map<String, Object> frag(String text, double left) => {
+          'text': text,
+          'left': left,
+          'top': 0.10,
+          'right': left + 0.18,
+          'bottom': 0.14,
+          'blockIndex': 0.0,
+          'blockType': 'text',
+          'blockLeft': 0.05,
+          'blockTop': 0.08,
+          'blockRight': 0.47,
+          'blockBottom': 0.90,
+        };
+
+    final result = OcrService.buildResultFromOnnxLines([
+      frag('Books are', 0.06),
+      frag('completed without', 0.26),
+      {
+        'text': 'Next line',
+        'left': 0.06,
+        'top': 0.20,
+        'right': 0.30,
+        'bottom': 0.24,
+        'blockIndex': 0.0,
+        'blockType': 'text',
+        'blockLeft': 0.05,
+        'blockTop': 0.08,
+        'blockRight': 0.47,
+        'blockBottom': 0.90,
+      },
+    ]);
+
+    expect(result.text, 'Books are completed without\nNext line');
+    expect(result.layoutBlocks.single.text, result.text);
+    for (final l in result.lines) {
+      expect(result.text.substring(l.startOffset, l.endOffset), l.text);
+    }
   });
 
   test('layout with no assigned lines keeps order and reports no blocks', () {

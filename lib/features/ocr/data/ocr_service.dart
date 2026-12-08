@@ -202,9 +202,10 @@ class OcrService {
     // detector order alone interleaves columns on multi-column pages, so
     // when a layout model ran, lines are emitted block by block (native
     // block order, original line order within a block) and offsets/text
-    // are rebuilt in that order. Orphan lines (blockIndex -1) keep their
-    // relative order after the assigned blocks. Without any assigned
-    // block, the incoming order is preserved and no blocks are reported.
+    // are rebuilt in that order. Orphan lines (blockIndex -1) are inserted
+    // into their nearest block at their vertical position. Without any
+    // assigned block, the incoming order is preserved and no blocks are
+    // reported.
     final entries = <_OnnxLineEntry>[];
 
     for (final item in rawLines) {
@@ -279,45 +280,63 @@ class OcrService {
     }
 
     final layoutBlocks = <LayoutBlock>[];
-    final List<_OnnxLineEntry> ordered;
+    // Groups of entries in final reading order. Without assigned blocks
+    // there is a single group in detector order; with layout, one group
+    // per native block (orphan lines inserted into their nearest block).
+    final List<List<_OnnxLineEntry>> groups;
     final assignedIndices = <int>{
       for (final e in entries)
         if (e.blockIndex != null && e.blockIndex! >= 0) e.blockIndex!,
     };
 
     if (assignedIndices.isEmpty) {
-      ordered = entries;
+      groups = [entries];
     } else {
       final sortedBlockIndices = assignedIndices.toList()..sort();
-      ordered = [
+      final byIndex = <int, List<_OnnxLineEntry>>{
         for (final idx in sortedBlockIndices)
-          ...entries.where((e) => e.blockIndex == idx),
-        ...entries.where((e) => e.blockIndex == null || e.blockIndex! < 0),
-      ];
+          idx: entries.where((e) => e.blockIndex == idx).toList(),
+      };
+      final boxByIndex = <int, NormalizedRect>{
+        for (final idx in sortedBlockIndices)
+          idx: byIndex[idx]!.first.blockBox ?? byIndex[idx]!.first.box,
+      };
 
-      for (final idx in sortedBlockIndices) {
-        final group = entries.where((e) => e.blockIndex == idx).toList();
-        final first = group.first;
-        layoutBlocks.add(
-          LayoutBlock(
-            type: first.blockType ?? 'text',
-            readingOrder: layoutBlocks.length,
-            box: first.blockBox ?? first.box,
-            text: group.map((e) => e.text).join('\n'),
-          ),
-        );
-      }
-      // Orphans become singleton text blocks after the assigned blocks so
-      // their text is never lost from export/TTS.
-      for (final e in entries.where(
+      // Orphans (layout ran but the line fell outside every block) join
+      // their nearest block (horizontal distance from line center to the
+      // block's x-range, then vertical) at their vertical position, instead
+      // of being dumped after all blocks in detector order.
+      for (final orphan in entries.where(
         (e) => e.blockIndex == null || e.blockIndex! < 0,
       )) {
+        final target = _nearestBlockIndex(orphan, sortedBlockIndices, boxByIndex);
+        final group = byIndex[target]!;
+        var insertAt = group.length;
+        final orphanKey = _readingKey(orphan);
+        for (var i = 0; i < group.length; i++) {
+          final key = _readingKey(group[i]);
+          if (key.$1 > orphanKey.$1 ||
+              (key.$1 == orphanKey.$1 && key.$2 > orphanKey.$2)) {
+            insertAt = i;
+            break;
+          }
+        }
+        group.insert(insertAt, orphan);
+      }
+
+      groups = [for (final idx in sortedBlockIndices) byIndex[idx]!];
+      for (var i = 0; i < sortedBlockIndices.length; i++) {
+        final idx = sortedBlockIndices[i];
         layoutBlocks.add(
           LayoutBlock(
-            type: 'text',
+            type: byIndex[idx]!.firstWhere(
+              (e) => e.blockIndex == idx,
+              orElse: () => byIndex[idx]!.first,
+            ).blockType ??
+                'text',
             readingOrder: layoutBlocks.length,
-            box: e.box,
-            text: e.text,
+            box: boxByIndex[idx]!,
+            text: _joinGroupText(groups[i]),
           ),
         );
       }
@@ -325,20 +344,28 @@ class OcrService {
 
     final lines = <OcrLine>[];
     final buffer = StringBuffer();
-    for (final e in ordered) {
-      if (buffer.isNotEmpty) buffer.write('\n');
-      final start = buffer.length;
-      buffer.write(e.text);
-      final end = buffer.length;
-      lines.add(
-        OcrLine(
-          text: e.text,
-          startOffset: start,
-          endOffset: end,
-          box: e.box,
-          polygon: e.polygon,
-        ),
-      );
+    for (var g = 0; g < groups.length; g++) {
+      final group = groups[g];
+      for (var i = 0; i < group.length; i++) {
+        final e = group[i];
+        if (buffer.isNotEmpty) {
+          // Same-row detector fragments (split at word gaps / dotted
+          // leaders) rejoin with a space; everything else is a new line.
+          buffer.write(i > 0 && _sameRow(group[i - 1], e) ? ' ' : '\n');
+        }
+        final start = buffer.length;
+        buffer.write(e.text);
+        final end = buffer.length;
+        lines.add(
+          OcrLine(
+            text: e.text,
+            startOffset: start,
+            endOffset: end,
+            box: e.box,
+            polygon: e.polygon,
+          ),
+        );
+      }
     }
 
     return OcrResult(
@@ -346,6 +373,64 @@ class OcrService {
       lines: lines,
       layoutBlocks: layoutBlocks,
     );
+  }
+
+  /// Vertical reading key matching the native leaf sort
+  /// (quantized top row, then left edge).
+  static (int, double) _readingKey(_OnnxLineEntry e) =>
+      ((e.box.top * 50).round(), e.box.left);
+
+  /// True when [b] sits on the same text row as [a] (vertical overlap over
+  /// half the shorter line) — i.e. [b] is likely a detector fragment of the
+  /// same physical line rather than the next line.
+  static bool _sameRow(_OnnxLineEntry a, _OnnxLineEntry b) {
+    final overlap = (a.box.top + a.box.height < b.box.top + b.box.height
+            ? a.box.top + a.box.height
+            : b.box.top + b.box.height) -
+        (a.box.top > b.box.top ? a.box.top : b.box.top);
+    final minHeight =
+        a.box.height < b.box.height ? a.box.height : b.box.height;
+    return minHeight > 0 && overlap > 0.5 * minHeight;
+  }
+
+  /// Joins one block's entries the same way the page text is built
+  /// (space between same-row fragments, newline otherwise).
+  static String _joinGroupText(List<_OnnxLineEntry> group) {
+    final buf = StringBuffer();
+    for (var i = 0; i < group.length; i++) {
+      if (i > 0) buf.write(_sameRow(group[i - 1], group[i]) ? ' ' : '\n');
+      buf.write(group[i].text);
+    }
+    return buf.toString();
+  }
+
+  /// Block whose x-range is nearest to [orphan]'s center-x (vertical
+  /// distance breaks ties) — the column the orphan most likely belongs to.
+  static int _nearestBlockIndex(
+    _OnnxLineEntry orphan,
+    List<int> sortedBlockIndices,
+    Map<int, NormalizedRect> boxByIndex,
+  ) {
+    final cx = orphan.box.left + orphan.box.width / 2;
+    final cy = orphan.box.top + orphan.box.height / 2;
+    var best = sortedBlockIndices.first;
+    var bestDx = double.infinity;
+    var bestDy = double.infinity;
+    for (final idx in sortedBlockIndices) {
+      final b = boxByIndex[idx]!;
+      final dx = cx < b.left
+          ? b.left - cx
+          : (cx > b.left + b.width ? cx - (b.left + b.width) : 0.0);
+      final dy = cy < b.top
+          ? b.top - cy
+          : (cy > b.top + b.height ? cy - (b.top + b.height) : 0.0);
+      if (dx < bestDx || (dx == bestDx && dy < bestDy)) {
+        bestDx = dx;
+        bestDy = dy;
+        best = idx;
+      }
+    }
+    return best;
   }
 
   Future<ResolvedOnnxPack?> _resolveOnnxPack(String language) async {

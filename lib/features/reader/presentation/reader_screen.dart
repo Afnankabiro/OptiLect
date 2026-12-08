@@ -588,10 +588,12 @@ Rect lineBoundsPx(OcrLine line, Size size) {
 
 /// Drawn rects for [blocks] at canvas [size]: each block's own box unioned
 /// with the bounds of its assigned DBNet line boxes (smallest block
-/// containing the line center, else >=50% overlap), inflated by 5px so the
-/// green margin sits slightly outside every line box it contains.
-/// Singleton blocks whose box is exactly a line box (orphan lines stored as
-/// their own block) are skipped — they would just duplicate the line outline.
+/// containing the line center, else >=50% overlap), with expansion beyond
+/// the model box capped (1.5% of width / 0.8% of height per side) so one
+/// merged cross-gutter line cannot drag the block into its neighbour, then
+/// inflated by 5px. Singleton blocks whose box is exactly a line box
+/// (orphan lines stored as their own block) are skipped — they would just
+/// duplicate the line outline.
 List<Rect> layoutBlockRectsFor({
   required List<LayoutBlock> blocks,
   required List<OcrLine> lines,
@@ -658,7 +660,28 @@ List<Rect> layoutBlockRectsFor({
     for (final line in assigned[i]) {
       union = union.expandToInclude(lineBoundsPx(line, size));
     }
-    rects.add(union.inflate(5));
+    // Cap expansion beyond the model block so one merged cross-gutter
+    // DBNet box cannot drag this block deep into its neighbour; normal
+    // lines (which sit inside the model box or just past its edge) are
+    // still contained by the union + margin.
+    final blockPx = toPx(blockRects[i]);
+    final maxExpandX = size.width * 0.015;
+    final maxExpandY = size.height * 0.008;
+    final capped = Rect.fromLTRB(
+      union.left > blockPx.left - maxExpandX
+          ? union.left
+          : blockPx.left - maxExpandX,
+      union.top > blockPx.top - maxExpandY
+          ? union.top
+          : blockPx.top - maxExpandY,
+      union.right < blockPx.right + maxExpandX
+          ? union.right
+          : blockPx.right + maxExpandX,
+      union.bottom < blockPx.bottom + maxExpandY
+          ? union.bottom
+          : blockPx.bottom + maxExpandY,
+    );
+    rects.add(capped.inflate(5));
   }
   return rects;
 }
