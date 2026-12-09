@@ -161,8 +161,18 @@ class MainActivity : FlutterActivity() {
                 return@setMethodCallHandler
             }
             try {
-                val file = File(path)
-                require(file.exists()) { "File not found: $path" }
+                val source = File(path)
+                require(source.exists()) { "File not found: $path" }
+                // Share a copy from cacheDir, which is unambiguously covered
+                // by <cache-path>. The originals live under Flutter's
+                // app_flutter/ documents dir (filesDir's sibling on newer
+                // Android, not a child of files/), so pointing FileProvider
+                // straight at them fails with "no configured root".
+                val shareDir = File(cacheDir, "shared_logs").apply { mkdirs() }
+                val file = File(shareDir, source.name)
+                source.inputStream().use { input ->
+                    file.outputStream().use { output -> input.copyTo(output) }
+                }
                 val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = mimeType
