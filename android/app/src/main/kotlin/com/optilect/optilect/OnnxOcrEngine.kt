@@ -625,7 +625,15 @@ class OnnxOcrEngine {
         val out = ArrayList<DetectedLine>(lines.size)
         for (line in lines) {
             val box = line.box
-            val spansGutter = !line.isCurved &&
+            // Split flat lines, and curved lines whose fitted curve varies
+            // by less than the 4.5px (prob-map) curvature threshold across
+            // the whole line: those are page-tilt artefacts, and splitting
+            // them is safe because both fragments reuse the same quadratic
+            // (a,b,c are in normalized u-space over the line's fit span).
+            // Genuinely curved lines (book-spine warp) are left intact.
+            val splittable = !line.isCurved ||
+                curveVariationNorm(line) < 0.006f
+            val spansGutter = splittable &&
                 box.left < bestCutX - 0.08f &&
                 box.right > bestCutX + 0.08f
             if (!spansGutter) {
@@ -634,38 +642,57 @@ class OnnxOcrEngine {
             }
             val leftBox = RectF(box.left, box.top, bestCutX - 0.004f, box.bottom)
             val rightBox = RectF(bestCutX + 0.004f, box.top, box.right, box.bottom)
-            // Rebuild curve-fit fields for the flat fragments (both are flat
-            // by construction here, since curved lines are excluded above).
+            // Fragment curve fields: keep the parent fit span (fitMinX/fitMaxX
+            // and a,b,c unchanged) so each fragment dewarps along the same
+            // curve; only outMinX/outMaxX shrink to the fragment extents.
+            // Flat lines (a=b=0) keep their flat fit.
             out.add(
                 DetectedLine(
                     box = leftBox,
-                    isCurved = false,
-                    fitMinX = leftBox.left,
-                    fitMaxX = leftBox.right,
+                    isCurved = line.isCurved,
+                    fitMinX = line.fitMinX,
+                    fitMaxX = line.fitMaxX,
                     outMinX = leftBox.left,
                     outMaxX = leftBox.right,
-                    a = 0f,
-                    b = 0f,
-                    c = (box.top + box.bottom) / 2f,
-                    halfHNorm = (box.bottom - box.top) / 2f,
+                    a = line.a,
+                    b = line.b,
+                    c = line.c,
+                    halfHNorm = line.halfHNorm,
                 ),
             )
             out.add(
                 DetectedLine(
                     box = rightBox,
-                    isCurved = false,
-                    fitMinX = rightBox.left,
-                    fitMaxX = rightBox.right,
+                    isCurved = line.isCurved,
+                    fitMinX = line.fitMinX,
+                    fitMaxX = line.fitMaxX,
                     outMinX = rightBox.left,
                     outMaxX = rightBox.right,
-                    a = 0f,
-                    b = 0f,
-                    c = (box.top + box.bottom) / 2f,
-                    halfHNorm = (box.bottom - box.top) / 2f,
+                    a = line.a,
+                    b = line.b,
+                    c = line.c,
+                    halfHNorm = line.halfHNorm,
                 ),
             )
         }
         return out
+    }
+
+    /**
+     * Vertical variation of [line]'s fitted curve y(u)=a*u^2+b*u+c over
+     * u in [0,1], in normalized page-height units. Used to tell page-tilt
+     * "curved" flags (tiny variation) apart from real spine warp.
+     */
+    private fun curveVariationNorm(line: DetectedLine): Float {
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for (s in 0..8) {
+            val u = s / 8f
+            val y = line.a * u * u + line.b * u + line.c
+            if (y < minY) minY = y
+            if (y > maxY) maxY = y
+        }
+        return if (maxY == Float.NEGATIVE_INFINITY) 0f else maxY - minY
     }
 
     private class DetectedLine(
