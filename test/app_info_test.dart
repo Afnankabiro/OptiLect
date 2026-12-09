@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:optilect/core/services/app_info_service.dart';
 
 void main() {
-  test('AppVersionInfo shows version on release and commit on non-release', () {
+  test('AppVersionInfo shows version on tag builds and commit otherwise', () {
     const releaseInfo = AppVersionInfo(
       versionName: '1.0.0',
       gitCommit: 'abc1234',

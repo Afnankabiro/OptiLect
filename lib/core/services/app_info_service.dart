@@ -17,13 +17,17 @@ class AppVersionInfo {
 
   final String versionName;
   final String gitCommit;
+
+  /// True only for tag (`v*`) release builds. CI `main` builds are
+  /// `--release` too, but are not tag builds, so they show the commit
+  /// hash instead of the version number.
   final bool isRelease;
 
-  /// Returns `v1.0.0` for release builds, or `commit <sha>` for non-release builds.
+  /// Returns `v1.0.0` for tag release builds, or `commit <sha>` otherwise.
   String get subtitleVersion =>
       isRelease ? 'v$versionName' : 'commit $gitCommit';
 
-  /// Returns `1.0.0` for release builds, or `commit <sha>` for non-release builds.
+  /// Returns `1.0.0` for tag release builds, or `commit <sha>` otherwise.
   String get dialogVersion =>
       isRelease ? versionName : 'commit $gitCommit';
 }

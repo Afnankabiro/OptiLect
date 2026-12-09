@@ -116,7 +116,7 @@ class MainActivity : FlutterActivity() {
                 mapOf(
                     "versionName" to BuildConfig.VERSION_NAME,
                     "gitCommit" to BuildConfig.GIT_COMMIT,
-                    "isRelease" to !BuildConfig.DEBUG,
+                    "isRelease" to BuildConfig.IS_TAG_BUILD,
                 ),
             )
         }

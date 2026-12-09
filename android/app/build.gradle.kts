@@ -47,6 +47,7 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         buildConfigField("String", "GIT_COMMIT", "\"${resolveGitCommit(rootProject.projectDir.parentFile)}\"")
+        buildConfigField("boolean", "IS_TAG_BUILD", "${System.getenv("GITHUB_REF")?.startsWith("refs/tags/v") == true}")
     }
 
     signingConfigs {
